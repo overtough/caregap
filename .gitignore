@@ -1,0 +1,12 @@
+.venv/
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+.DS_Store
+node_modules/
+data/raw/
+data/synthea_sample_data_csv_apr2020.zip
+data/processed/
+examples/fhir_csv/

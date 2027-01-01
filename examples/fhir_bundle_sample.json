@@ -1,0 +1,157 @@
+{
+  "resourceType": "Bundle",
+  "type": "collection",
+  "entry": [
+    {
+      "resource": {
+        "resourceType": "Patient",
+        "id": "fhir-demo-001",
+        "name": [{"use": "official", "family": "Rao", "given": ["Meera"]}],
+        "gender": "female",
+        "birthDate": "1968-04-12",
+        "address": [{"line": ["12 Clinic Road"], "city": "Pune", "state": "Maharashtra", "postalCode": "411001"}]
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "enc-amb-1",
+        "status": "finished",
+        "class": {"system": "http://terminology.hl7.org/CodeSystem/v3-ActCode", "code": "AMB", "display": "ambulatory"},
+        "type": [{"coding": [{"system": "http://snomed.info/sct", "code": "185345009", "display": "Encounter for symptom"}], "text": "Encounter for symptom"}],
+        "subject": {"reference": "Patient/fhir-demo-001"},
+        "period": {"start": "2024-01-08T09:00:00Z", "end": "2024-01-08T09:20:00Z"},
+        "reasonCode": [{"coding": [{"system": "http://snomed.info/sct", "code": "38341003", "display": "Hypertension"}], "text": "Hypertension"}]
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Encounter",
+        "id": "enc-ed-1",
+        "status": "finished",
+        "class": {"system": "http://terminology.hl7.org/CodeSystem/v3-ActCode", "code": "EMER", "display": "emergency"},
+        "type": [{"coding": [{"system": "http://snomed.info/sct", "code": "50849002", "display": "Emergency department patient visit"}], "text": "Emergency department patient visit"}],
+        "subject": {"reference": "Patient/fhir-demo-001"},
+        "period": {"start": "2024-03-10T21:10:00Z", "end": "2024-03-11T02:30:00Z"},
+        "reasonCode": [{"coding": [{"system": "http://snomed.info/sct", "code": "56265001", "display": "Hypertensive crisis"}], "text": "Hypertensive crisis"}]
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Condition",
+        "id": "cond-1",
+        "clinicalStatus": {"coding": [{"code": "active"}]},
+        "code": {"coding": [{"system": "http://snomed.info/sct", "code": "38341003", "display": "Hypertension"}], "text": "Hypertension"},
+        "subject": {"reference": "Patient/fhir-demo-001"},
+        "encounter": {"reference": "Encounter/enc-amb-1"},
+        "onsetDateTime": "2022-03-01T00:00:00Z"
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Condition",
+        "id": "cond-2",
+        "clinicalStatus": {"coding": [{"code": "active"}]},
+        "code": {"coding": [{"system": "http://snomed.info/sct", "code": "44054006", "display": "Type 2 diabetes mellitus"}], "text": "Type 2 diabetes mellitus"},
+        "subject": {"reference": "Patient/fhir-demo-001"},
+        "encounter": {"reference": "Encounter/enc-amb-1"},
+        "onsetDateTime": "2021-06-15T00:00:00Z"
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-bp-1",
+        "status": "final",
+        "category": [{"coding": [{"code": "vital-signs", "display": "Vital Signs"}]}],
+        "code": {"coding": [{"system": "http://loinc.org", "code": "85354-9", "display": "Blood pressure panel"}], "text": "Blood pressure panel"},
+        "subject": {"reference": "Patient/fhir-demo-001"},
+        "encounter": {"reference": "Encounter/enc-amb-1"},
+        "effectiveDateTime": "2024-01-08T09:05:00Z",
+        "component": [
+          {
+            "code": {"coding": [{"system": "http://loinc.org", "code": "8480-6", "display": "Systolic blood pressure"}], "text": "Systolic Blood Pressure"},
+            "valueQuantity": {"value": 152, "unit": "mmHg", "system": "http://unitsofmeasure.org", "code": "mm[Hg]"}
+          },
+          {
+            "code": {"coding": [{"system": "http://loinc.org", "code": "8462-4", "display": "Diastolic blood pressure"}], "text": "Diastolic Blood Pressure"},
+            "valueQuantity": {"value": 94, "unit": "mmHg", "system": "http://unitsofmeasure.org", "code": "mm[Hg]"}
+          }
+        ]
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-a1c-1",
+        "status": "final",
+        "code": {"coding": [{"system": "http://loinc.org", "code": "4548-4", "display": "Hemoglobin A1c"}], "text": "Hemoglobin A1c/Hemoglobin.total in Blood"},
+        "subject": {"reference": "Patient/fhir-demo-001"},
+        "encounter": {"reference": "Encounter/enc-amb-1"},
+        "effectiveDateTime": "2024-01-08T09:05:00Z",
+        "valueQuantity": {"value": 8.4, "unit": "%", "system": "http://unitsofmeasure.org", "code": "%"}
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-egfr-1",
+        "status": "final",
+        "code": {"coding": [{"system": "http://loinc.org", "code": "62238-1", "display": "eGFR"}], "text": "Estimated Glomerular Filtration Rate"},
+        "subject": {"reference": "Patient/fhir-demo-001"},
+        "encounter": {"reference": "Encounter/enc-amb-1"},
+        "effectiveDateTime": "2024-01-08T09:05:00Z",
+        "valueQuantity": {"value": 58, "unit": "mL/min/1.73m2", "system": "http://unitsofmeasure.org", "code": "mL/min/{1.73_m2}"}
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Observation",
+        "id": "obs-bmi-1",
+        "status": "final",
+        "code": {"coding": [{"system": "http://loinc.org", "code": "39156-5", "display": "BMI"}], "text": "Body Mass Index"},
+        "subject": {"reference": "Patient/fhir-demo-001"},
+        "encounter": {"reference": "Encounter/enc-amb-1"},
+        "effectiveDateTime": "2024-01-08T09:05:00Z",
+        "valueQuantity": {"value": 31.2, "unit": "kg/m2", "system": "http://unitsofmeasure.org", "code": "kg/m2"}
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-1",
+        "status": "active",
+        "intent": "order",
+        "medicationCodeableConcept": {"coding": [{"system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "314076", "display": "Lisinopril 10 MG Oral Tablet"}], "text": "Lisinopril 10 MG Oral Tablet"},
+        "subject": {"reference": "Patient/fhir-demo-001"},
+        "encounter": {"reference": "Encounter/enc-amb-1"},
+        "authoredOn": "2024-01-08T09:15:00Z",
+        "reasonCode": [{"coding": [{"system": "http://snomed.info/sct", "code": "38341003", "display": "Hypertension"}], "text": "Hypertension"}]
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "MedicationRequest",
+        "id": "med-2",
+        "status": "active",
+        "intent": "order",
+        "medicationCodeableConcept": {"coding": [{"system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "860975", "display": "Metformin 500 MG Oral Tablet"}], "text": "Metformin 500 MG Oral Tablet"},
+        "subject": {"reference": "Patient/fhir-demo-001"},
+        "encounter": {"reference": "Encounter/enc-amb-1"},
+        "authoredOn": "2024-01-08T09:15:00Z",
+        "reasonCode": [{"coding": [{"system": "http://snomed.info/sct", "code": "44054006", "display": "Type 2 diabetes mellitus"}], "text": "Type 2 diabetes mellitus"}]
+      }
+    },
+    {
+      "resource": {
+        "resourceType": "Procedure",
+        "id": "proc-1",
+        "status": "completed",
+        "code": {"coding": [{"system": "http://snomed.info/sct", "code": "46973005", "display": "Blood pressure monitoring"}], "text": "Blood pressure monitoring"},
+        "subject": {"reference": "Patient/fhir-demo-001"},
+        "encounter": {"reference": "Encounter/enc-amb-1"},
+        "performedDateTime": "2024-01-08T09:10:00Z"
+      }
+    }
+  ]
+}

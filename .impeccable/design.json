@@ -1,0 +1,46 @@
+{
+  "name": "CareGap Radar",
+  "surface": "operate",
+  "direction": {
+    "character": "calm, exact, quietly editorial",
+    "world": "paper chart and ink on a clinic desk in daylight",
+    "moments": ["risk ring", "primary longitudinal trend chart"],
+    "signature": "numbered evidence ticks resolving to source CSV rows"
+  },
+  "tokens": {
+    "color": {
+      "background": "#f7f4ee",
+      "card": "#fdfbf7",
+      "warm_surface": "#f5f1e8",
+      "raised": "#efe9df",
+      "ink": "#1f1b16",
+      "ink_soft": "#4e463d",
+      "muted": "#7b7266",
+      "sidebar": "#12110f",
+      "sidebar_raised": "#262421",
+      "accent": "#1f5c47",
+      "accent_soft": "#e2ebe4",
+      "high": "#b23b38",
+      "medium": "#9a640c",
+      "low": "#2f6b50"
+    },
+    "radius": {
+      "card": 16,
+      "panel": 16,
+      "control": 8,
+      "chip": 5
+    },
+    "spacing": {
+      "page_desktop": 32,
+      "page_mobile": 20,
+      "card": 24,
+      "panel": 16,
+      "rhythm": 4
+    },
+    "motion": {
+      "ease": "cubic-bezier(0.22, 1, 0.36, 1)",
+      "fast_ms": 140,
+      "drawer_ms": 240
+    }
+  }
+}

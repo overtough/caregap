@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#112b24" />
+    <title>CareGap Radar — Pre-visit risk triage</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside class="sidebar" id="sidebar" aria-label="Patient roster">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 48 48" role="img">
+              <circle cx="24" cy="24" r="19" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <circle cx="24" cy="24" r="12.5" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <circle cx="24" cy="24" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <path d="M24 24 L38 13" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+              <circle cx="31" cy="17" r="3" fill="currentColor"/>
+              <circle cx="24" cy="24" r="2.2" fill="currentColor"/>
+            </svg>
+          </div>
+          <div>
+            <div class="brand-name">CareGap Radar</div>
+            <div class="brand-sub">Pre-visit clinical intelligence</div>
+          </div>
+        </div>
+
+        <div class="sidebar-cohort" id="sidebar-cohort"></div>
+
+        <div class="search-box">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          <input id="patient-search" type="search" placeholder="Search patient or condition" autocomplete="off" aria-label="Search patients" />
+          <kbd>/</kbd>
+        </div>
+
+        <div class="tier-filters" id="tier-filters" role="group" aria-label="Filter by risk tier"></div>
+        <div class="list-label"><span>Patient roster</span><span id="roster-count"></span></div>
+        <div class="patient-list" id="patient-list" role="listbox" aria-label="Patients"></div>
+
+        <div class="sidebar-foot" id="sidebar-foot"></div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <button class="mobile-menu" id="mobile-menu" aria-label="Open patient roster" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+          </button>
+          <nav class="view-tabs" aria-label="Views">
+            <button type="button" class="view-tab" data-view="patient">Patient</button>
+            <button type="button" class="view-tab" data-view="cohort">Cohort</button>
+            <button type="button" class="view-tab" data-view="model">Model &amp; validation</button>
+          </nav>
+          <div class="topbar-stamp" id="topbar-stamp"></div>
+        </header>
+        <div id="view-root" class="view-root" tabindex="-1"></div>
+      </main>
+    </div>
+
+    <div class="drawer-scrim" id="drawer-scrim" hidden></div>
+    <aside class="evidence-drawer" id="evidence-drawer" aria-hidden="true" aria-label="Evidence detail">
+      <div class="drawer-head">
+        <div>
+          <h2 id="drawer-title">Evidence</h2>
+        </div>
+        <button type="button" class="icon-btn" id="drawer-close" aria-label="Close evidence panel">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="drawer-body" id="drawer-body"></div>
+    </aside>
+
+    <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <script src="/static/app.js" defer></script>
+  </body>
+</html>
