@@ -275,19 +275,21 @@ with a sufficiently large cohort (the demo bundle is one patient and is intentio
 
 ![Patient inspector](docs/screenshots/patient.png)
 
-1. **Roster sidebar** — search by patient or condition, filter by risk tier, see cohort counts. Selected patient is highlighted; the list is sorted by predicted risk.
+1. **Roster sidebar** — search by patient or condition, filter by risk tier, see cohort counts. Press `⌘K` or use **Jump to patient** to open the command palette for patients, views, and actions.
 2. **Patient header** — age/sex/location, active chronic-condition pills, predicted risk ring, tier, and the exact snapshot/horizon dates. A lock line makes clear that all facts shown are after the cutoff.
 3. **30-second brief** — the first thing a clinician reads. Click any citation chip to open its source record. Copy brief copies a plain-text version.
 4. **Why this score / What needs attention** — exact log-odds driver bars and protective factors beside deterministic gap cards with actions and evidence.
 5. **Trends over time** — one large evidence-linked chart for the primary trend (SBP/HbA1c/eGFR/LDL, falling back to BMI/glucose/creatinine when missing) plus a quiet `Measurements` list that switches the chart. Reference/goal lines are dashed; every point opens its source observation.
 6. **Active problems & medications** — clickable active lists; **Snapshot utilization** summarizes prior ED, inpatient, encounters, and last-visit recency.
 7. **Encounter timeline** — chronological, newest first, with class badges and filters for All / Unscheduled-acute / Routine. Each row opens the source encounter.
-8. **Cohort view** — tier mix, common gaps, high-risk queue; click a row to open that patient.
+8. **Cohort view** — tier mix, common gaps, 20-bin predicted-risk histogram with 12%/30% thresholds, high-risk queue; click a row to open that patient.
 9. **Model & validation** — temporal holdout metrics, calibration table, threshold performance, coefficient card, zero-leakage contract, limitations, and end-to-end architecture.
 
 ![Evidence drawer](docs/screenshots/evidence.png)
 
 The layout was verified in Chromium at 1440×1000 and 390×844 (mobile) with no console or page errors.
+
+![Command palette](docs/screenshots/command_palette.png)
 
 ## Pitch deck
 
@@ -299,6 +301,8 @@ The 9-slide deck covers the clinical problem, product walkthrough, temporal arch
 ## Design workflow: unslop + impeccable
 
 The interface was redesigned with two workflows: **unslop** by Damir Sokolovsky (CC BY 4.0, https://github.com/heydamir/unslop) and the **impeccable** design skill. The direction and tokens are recorded in `DESIGN.md`, `PRODUCT.md`, and `.impeccable/design.json`.
+
+The follow-up research pass checked Canva healthcare/startup pitch-deck collections, 21st.dev community dashboard components, React Bits interactions, and Mobbin’s public catalogue. Adopted patterns: a `⌘K` command palette, a true cohort risk-distribution histogram, restrained CountUp/ring-draw feedback, and a data-rich validation slide. Rejected: liquid glass, glow, gradient, tilt and spotlight effects. Full notes are in [docs/DESIGN_RESEARCH.md](docs/DESIGN_RESEARCH.md).
 
 **Audit before the pass.** Uppercase tracked labels above every card heading; green-tinted gradient sidebar with radial washes and a noise overlay; gradient bars and a gradient brief rule; 3px colored left borders on gap cards; four equal small-multiple trend charts; 50px display headings on app surfaces; count pills; slogan copy (`The ward, at a glance`, `Transparent by construction`, `Before you walk in`); monochrome icons in inconsistent sizes.
 
@@ -351,6 +355,7 @@ The interface was redesigned with two workflows: **unslop** by Damir Sokolovsky 
 │   └── fhir_csv/                   Generated sample output
 ├── docs/
 │   ├── ABSTRACT.md                 Abstract-phase write-up in the requested five sections
+│   ├── DESIGN_RESEARCH.md          Canva / 21st.dev / React Bits / Mobbin pass notes
 │   ├── CareGap_Radar_Pitch_Deck.pptx  9-slide submission deck
 │   ├── CareGap_Radar_Pitch_Deck.pdf   Deck PDF export
 │   └── screenshots/

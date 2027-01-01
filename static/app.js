@@ -16,6 +16,10 @@
     timelineFilter: "all",
     timelineLimit: 40,
     trendKey: null,
+    commandOpen: false,
+    commandItems: [],
+    commandIndex: 0,
+    commandReturnFocus: null,
     citationStore: [],
     evidenceOrderMap: new Map(),
     drawerKeys: [],
@@ -287,9 +291,10 @@
       state.timelineFilter = "all";
       state.timelineLimit = 40;
       state.trendKey = null;
+      closeCommand();
       state.citationStore = [];
       state.evidenceOrderMap = new Map((patient.evidence_order || Object.keys(patient.evidence)).map((key, index) => [key, index + 1]));
-      renderPatientView();
+      renderPatientView(true);
       scrollToTop();
       markSelectedPatient();
       updateNav("patient");
@@ -324,6 +329,118 @@
 
   function closeSidebarOnMobile() {
     $("#sidebar").classList.remove("open");
+  }
+
+  // ---------- Command palette ----------
+  function getCommandItems(query) {
+    const q = String(query || "").trim().toLowerCase();
+    const items = [];
+    const patients = state.cohort?.patients || [];
+    const matched = q ? patients.filter((p) => matchesSearch(p, q)) : patients;
+    const limit = q ? 8 : 4;
+    for (const p of matched.slice(0, limit)) {
+      items.push({
+        type: "patient",
+        id: p.id,
+        title: p.name,
+        sub: `${p.age} ${p.sex === "Female" ? "F" : "M"} · ${p.primary_conditions?.[0] || "No chronic condition"} · ${p.care_gap_count} gap${p.care_gap_count === 1 ? "" : "s"}`,
+        meta: fmtRiskNumber(p.risk_probability),
+        tier: p.risk_tier,
+      });
+    }
+    const views = [
+      { view: "patient", title: "Patient inspector", sub: "Open the selected patient's 30-second brief" },
+      { view: "cohort", title: "Cohort overview", sub: "Risk distribution, common gaps, high-risk queue" },
+      { view: "model", title: "Model & validation", sub: "Temporal validation, weights, leakage guards" },
+    ];
+    for (const v of views) {
+      if (!q || v.title.toLowerCase().includes(q) || v.sub.toLowerCase().includes(q) || v.view.includes(q)) {
+        items.push({ type: "view", view: v.view, title: v.title, sub: v.sub, meta: "View" });
+      }
+    }
+    if (state.patient && (!q || "copy brief".includes(q) || "brief".includes(q) || "copy".includes(q))) {
+      items.push({
+        type: "action",
+        action: "copy-brief",
+        title: "Copy current brief",
+        sub: `Copy the 30-second brief for ${state.patient.patient.name}`,
+        meta: "Action",
+      });
+    }
+    return items;
+  }
+
+  function renderCommandResults() {
+    const input = $("#command-input");
+    const results = $("#command-results");
+    if (!input || !results) return;
+    const items = getCommandItems(input.value);
+    state.commandItems = items;
+    if (state.commandIndex >= items.length) state.commandIndex = Math.max(0, items.length - 1);
+    if (!items.length) {
+      results.innerHTML = `<div class="command-empty">No matching patients, views, or actions</div>`;
+      return;
+    }
+    let html = "";
+    let groupName = "";
+    items.forEach((item, index) => {
+      const group = item.type === "patient" ? "Patients" : item.type === "view" ? "Views" : "Actions";
+      if (group !== groupName) {
+        html += `<div class="command-group">${group}</div>`;
+        groupName = group;
+      }
+      const avatar = item.type === "patient" ? initials(item.title) : item.type === "view" ? "→" : "⧉";
+      const avatarClass = item.type === "patient" ? "" : " command-avatar-neutral";
+      const metaClass = item.type === "patient" ? ` tier-${slugTier(item.tier)}` : "";
+      html += `
+        <button type="button" class="command-item ${index === state.commandIndex ? "active" : ""}" data-command-index="${index}">
+          <span class="command-avatar${avatarClass}" aria-hidden="true">${esc(avatar)}</span>
+          <span class="command-item-main">
+            <span class="command-title">${esc(item.title)}</span>
+            <span class="command-sub">${esc(item.sub)}</span>
+          </span>
+          <span class="command-meta${metaClass}">${esc(item.meta)}</span>
+        </button>`;
+    });
+    results.innerHTML = html;
+    const active = results.querySelector(".command-item.active");
+    if (active) active.scrollIntoView({ block: "nearest" });
+  }
+
+  function openCommand() {
+    if (!state.cohort) return;
+    state.commandOpen = true;
+    state.commandReturnFocus = document.activeElement;
+    state.commandIndex = 0;
+    const palette = $("#command-palette");
+    const scrim = $("#command-scrim");
+    const input = $("#command-input");
+    if (!palette || !scrim || !input) return;
+    palette.hidden = false;
+    scrim.hidden = false;
+    input.value = "";
+    renderCommandResults();
+    input.focus();
+  }
+
+  function closeCommand() {
+    if (!state.commandOpen) return;
+    state.commandOpen = false;
+    const palette = $("#command-palette");
+    const scrim = $("#command-scrim");
+    if (palette) palette.hidden = true;
+    if (scrim) scrim.hidden = true;
+    const previous = state.commandReturnFocus;
+    state.commandReturnFocus = null;
+    if (previous && typeof previous.focus === "function" && document.contains(previous)) previous.focus();
+  }
+
+  function executeCommand(item) {
+    if (!item) return;
+    closeCommand();
+    if (item.type === "patient") navigateToPatient(item.id);
+    else if (item.type === "view") setView(item.view);
+    else if (item.type === "action" && item.action === "copy-brief") copyBrief();
   }
 
   // ---------- Citations / evidence ----------
@@ -420,7 +537,10 @@
     const risk = patient.risk;
     const tier = slugTier(risk.tier);
     const circumference = 2 * Math.PI * 39;
-    const dash = Math.min(1, Math.max(0.01, risk.probability)) * circumference;
+    const dash = Math.min(1, Math.max(0.0001, risk.probability)) * circumference;
+    const dashOffset = circumference - dash;
+    const riskText = fmtRiskNumber(risk.probability);
+    const countTarget = risk.probability < 0.995 && riskText.endsWith("%") ? Math.round(risk.probability * 100) : null;
     const ringColor = TIER_COLOR[risk.tier] || "#17634f";
     const chronic = (patient.active_problems || []).filter((problem) => problem.chronic);
     const seenLabels = new Set();
@@ -456,9 +576,9 @@
           <div class="risk-orb">
             <svg viewBox="0 0 100 100" aria-hidden="true">
               <circle cx="50" cy="50" r="39" fill="none" stroke="rgba(23,35,30,.09)" stroke-width="7"/>
-              <circle cx="50" cy="50" r="39" fill="none" stroke="${ringColor}" stroke-width="7" stroke-linecap="round" stroke-dasharray="${dash.toFixed(1)} ${circumference.toFixed(1)}"/>
+              <circle class="risk-arc" cx="50" cy="50" r="39" fill="none" stroke="${ringColor}" stroke-width="7" stroke-linecap="round" stroke-dasharray="${circumference.toFixed(1)}" stroke-dashoffset="${dashOffset.toFixed(1)}" style="--circ:${circumference.toFixed(1)};--offset:${dashOffset.toFixed(1)}"/>
             </svg>
-            <div class="risk-orb-label"><strong>${fmtRiskNumber(risk.probability)}</strong><span>12-mo risk</span></div>
+            <div class="risk-orb-label"><strong ${countTarget !== null ? `data-count="${countTarget}"` : ""}>${esc(riskText)}</strong><span>12-mo risk</span></div>
           </div>
           <div class="risk-copy">
             <span class="tier-badge ${tier}">${esc(risk.tier)} tier</span>
@@ -873,12 +993,31 @@
       </section>`;
   }
 
-  function renderPatientView() {
+  function animateRiskCount() {
+    const el = document.querySelector("[data-count]");
+    if (!el) return;
+    const target = Number(el.dataset.count);
+    if (!Number.isFinite(target)) return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const duration = 640;
+    const start = performance.now();
+    el.textContent = "0%";
+    const tick = (now) => {
+      const progress = Math.min(1, (now - start) / duration);
+      const eased = 1 - Math.pow(1 - progress, 3);
+      el.textContent = `${Math.round(target * eased)}%`;
+      if (progress < 1) requestAnimationFrame(tick);
+      else el.textContent = `${target}%`;
+    };
+    requestAnimationFrame(tick);
+  }
+
+  function renderPatientView(animate = false) {
     const patient = state.patient;
     if (!patient) return;
     state.citationStore = [];
     const html = `
-      <div class="patient-view">
+      <div class="patient-view ${animate ? "animate" : ""}">
         ${renderPatientHeader(patient)}
         ${renderBrief(patient)}
         ${renderRiskGrid(patient)}
@@ -887,6 +1026,79 @@
         ${renderTimeline(patient)}
       </div>`;
     $("#view-root").innerHTML = html;
+    if (animate) animateRiskCount();
+  }
+
+  // ---------- Cohort risk distribution ----------
+  function renderRiskHistogram(patients) {
+    const bins = 20;
+    const counts = Array(bins).fill(0);
+    for (const p of patients) {
+      const v = Math.max(0, Math.min(0.999999, Number(p.risk_probability) || 0));
+      counts[Math.min(bins - 1, Math.floor(v * bins))] += 1;
+    }
+    const maxCount = Math.max(1, ...counts);
+    const W = 760;
+    const H = 240;
+    const L = 42;
+    const R = 14;
+    const T = 28;
+    const B = 34;
+    const x0 = L;
+    const x1 = W - R;
+    const y0 = H - B;
+    const y1 = T;
+    const bw = (x1 - x0) / bins;
+    let svg = `<svg class="risk-hist" viewBox="0 0 ${W} ${H}" role="img" aria-label="Distribution of predicted 12-month risk across ${patients.length} patients">`;
+    for (let i = 0; i <= 2; i += 1) {
+      const val = Math.round((maxCount * i) / 2);
+      const yy = y0 - ((y0 - y1) * i) / 2;
+      svg += `<line class="grid-line" x1="${x0}" y1="${yy.toFixed(1)}" x2="${x1}" y2="${yy.toFixed(1)}"/>`;
+      svg += `<text x="${x0 - 9}" y="${(yy + 3).toFixed(1)}" text-anchor="end">${val}</text>`;
+    }
+    for (const threshold of [0.12, 0.3]) {
+      const tx = x0 + threshold * (x1 - x0);
+      svg += `<line class="threshold-line" x1="${tx.toFixed(1)}" y1="${y1}" x2="${tx.toFixed(1)}" y2="${y0}"/>`;
+      svg += `<text class="threshold-label" x="${(tx + 5).toFixed(1)}" y="${(y1 - 8).toFixed(1)}">${Math.round(threshold * 100)}%</text>`;
+    }
+    counts.forEach((count, index) => {
+      if (!count) return;
+      const start = index / bins;
+      const tier = start < 0.12 ? "low" : start < 0.3 ? "medium" : "high";
+      const x = x0 + index * bw + 1.5;
+      const barWidth = bw - 3;
+      const barHeight = (count / maxCount) * (y0 - y1);
+      const y = y0 - barHeight;
+      svg += `<rect class="bar ${tier}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barWidth.toFixed(1)}" height="${barHeight.toFixed(1)}" rx="2"><title>${Math.round(start * 100)}–${Math.round((index + 1) / bins * 100)}%: ${count} patient${count === 1 ? "" : "s"}</title></rect>`;
+    });
+    [0, 0.25, 0.5, 0.75, 1].forEach((t) => {
+      const tx = x0 + t * (x1 - x0);
+      const anchor = t === 0 ? "start" : t === 1 ? "end" : "middle";
+      svg += `<text x="${tx.toFixed(1)}" y="${H - 8}" text-anchor="${anchor}">${Math.round(t * 100)}%</text>`;
+    });
+    svg += `</svg>`;
+    return svg;
+  }
+
+  function renderRiskDistributionCard(patients) {
+    const low = patients.filter((p) => p.risk_tier === "Low").length;
+    const medium = patients.filter((p) => p.risk_tier === "Medium").length;
+    const high = patients.filter((p) => p.risk_tier === "High").length;
+    return `
+      <section class="card card-pad risk-dist-card" aria-labelledby="risk-dist-title">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title" id="risk-dist-title">Predicted risk distribution</h2>
+            <p class="card-desc">${patients.length} patients · 12-month predicted probability · tier thresholds at 12% and 30%</p>
+          </div>
+          <div class="risk-hist-legend">
+            <span><i class="legend-dot low"></i>Low <b>${low}</b></span>
+            <span><i class="legend-dot medium"></i>Medium <b>${medium}</b></span>
+            <span><i class="legend-dot high"></i>High <b>${high}</b></span>
+          </div>
+        </div>
+        ${renderRiskHistogram(patients)}
+      </section>`;
   }
 
   // ---------- Cohort view ----------
@@ -972,6 +1184,7 @@
             </div>
           </section>
         </div>
+        ${renderRiskDistributionCard(patients)}
         <section class="card card-pad table-wrap">
           <div class="card-head">
             <div>
@@ -1123,6 +1336,23 @@
 
   // ---------- Global event wiring ----------
   function handleClick(event) {
+    const commandTrigger = event.target.closest("#command-trigger");
+    if (commandTrigger) {
+      openCommand();
+      return;
+    }
+
+    const commandItem = event.target.closest("[data-command-index]");
+    if (commandItem) {
+      executeCommand(state.commandItems[Number(commandItem.dataset.commandIndex)]);
+      return;
+    }
+
+    if (event.target === $("#command-scrim")) {
+      closeCommand();
+      return;
+    }
+
     const cite = event.target.closest("[data-cite-idx]");
     if (cite) {
       event.preventDefault();
@@ -1214,6 +1444,43 @@
   // Static listeners
   document.addEventListener("click", handleClick);
   document.addEventListener("keydown", (event) => {
+    if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      if (state.commandOpen) closeCommand();
+      else openCommand();
+      return;
+    }
+    if (state.commandOpen) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeCommand();
+        return;
+      }
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        const count = state.commandItems.length;
+        if (count) {
+          state.commandIndex = (state.commandIndex + 1) % count;
+          renderCommandResults();
+        }
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        const count = state.commandItems.length;
+        if (count) {
+          state.commandIndex = (state.commandIndex - 1 + count) % count;
+          renderCommandResults();
+        }
+        return;
+      }
+      if (event.key === "Enter") {
+        event.preventDefault();
+        executeCommand(state.commandItems[state.commandIndex]);
+        return;
+      }
+      return;
+    }
     if (event.key === "Escape") closeDrawer();
     if (event.key === "/" && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) {
       event.preventDefault();
@@ -1230,6 +1497,10 @@
       renderPatientList();
     }, 70)
   );
+  $("#command-input").addEventListener("input", () => {
+    state.commandIndex = 0;
+    renderCommandResults();
+  });
   $("#mobile-menu").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
   window.addEventListener("hashchange", () => route());
 

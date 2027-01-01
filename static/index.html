@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#112b24" />
+    <meta name="theme-color" content="#12110f" />
     <title>CareGap Radar — Pre-visit risk triage</title>
     <link rel="stylesheet" href="/static/styles.css" />
   </head>
@@ -52,6 +52,11 @@
             <button type="button" class="view-tab" data-view="cohort">Cohort</button>
             <button type="button" class="view-tab" data-view="model">Model &amp; validation</button>
           </nav>
+          <button type="button" class="command-trigger" id="command-trigger" aria-label="Open command palette">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+            <span>Jump to patient</span>
+            <kbd>⌘K</kbd>
+          </button>
           <div class="topbar-stamp" id="topbar-stamp"></div>
         </header>
         <div id="view-root" class="view-root" tabindex="-1"></div>
@@ -72,6 +77,16 @@
     </aside>
 
     <div class="toast" id="toast" role="status" aria-live="polite"></div>
+    <div class="command-scrim" id="command-scrim" hidden></div>
+    <section class="command-palette" id="command-palette" role="dialog" aria-modal="true" aria-label="Command palette" hidden>
+      <div class="command-input-row">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M15.5 15.5L21 21" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>
+        <input id="command-input" type="text" placeholder="Search patients, views, or actions" autocomplete="off" spellcheck="false" aria-label="Search commands" />
+        <kbd>esc</kbd>
+      </div>
+      <div class="command-results" id="command-results"></div>
+      <div class="command-foot"><span>↑↓ navigate</span><span>↵ open</span><span>esc close</span></div>
+    </section>
     <script src="/static/app.js" defer></script>
   </body>
 </html>
