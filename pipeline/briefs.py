@@ -65,8 +65,8 @@ def feature_narrative(expl: Dict[str, Any], state: Dict[str, Any]) -> str:
         return f"{_num(val, 0)} encounter{'s' if val != 1 else ''} in the prior 24 months"
     if key == "log_unplanned_730":
         if val and val > 0:
-            return f"{_num(val, 0)} ED or inpatient encounter{'s' if val != 1 else ''} in the prior 24 months"
-        return "no ED or inpatient encounters in the prior 24 months"
+            return f"{_num(val, 0)} unplanned acute encounter{'s' if val != 1 else ''} in the prior 24 months"
+        return "no unplanned acute encounters in the prior 24 months"
     if key == "log_active_med_count":
         return f"{_num(val, 0)} active medication{'s' if val != 1 else ''}"
     if key == "log_proc_365":
@@ -75,6 +75,20 @@ def feature_narrative(expl: Dict[str, Any], state: Dict[str, Any]) -> str:
         return f"{_num(val, 0)} ambulatory visit{'s' if val != 1 else ''} in the prior 12 months"
     if key == "log_obs_365":
         return f"{_num(val, 0)} structured measurement{'s' if val != 1 else ''} in the prior 12 months"
+    if key == "hba1c_uncontrolled":
+        return "HbA1c at or above 8.0%" if val >= 0.5 else "HbA1c below 8.0%"
+    if key == "egfr_low":
+        return "eGFR below 60" if val >= 0.5 else "eGFR at or above 60"
+    if key == "sbp_high":
+        return "systolic blood pressure at or above 140 mmHg" if val >= 0.5 else "systolic blood pressure below 140 mmHg"
+    if key == "ldl_high":
+        return "LDL at or above 130 mg/dL" if val >= 0.5 else "LDL below 130 mg/dL"
+    if key == "bmi_high":
+        return "BMI at or above 30" if val >= 0.5 else "BMI below 30"
+    if key == "clinical_red_flag_count":
+        return f"{_num(val, 0)} abnormal lab or vital flag{'s' if val != 1 else ''}"
+    if key == "worsening_trend_count":
+        return f"{_num(val, 0)} worsening lab or vital trend{'s' if val != 1 else ''}"
     if key == "active_diabetes":
         return "active diabetes" if val >= 0.5 else "no active diabetes"
     if key == "active_hypertension":

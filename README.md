@@ -19,11 +19,11 @@ CareGap Radar does the assembly work, then makes its reasoning inspectable.
 | Requirement from the brief | Implementation |
 |---|---|
 | Longitudinal data pipeline with zero leakage | `pipeline/data_io.py`, `pipeline/features.py`, strict per-patient snapshot cutoff; only rows with timestamp ≤ snapshot enter features, gaps, trends, and brief facts. Every patient JSON ships with an evidence registry pointing to source CSV rows. |
-| Interpretable risk engine | L2 logistic regression on 8 hand-built, clinically meaningful features. Exact per-feature log-odds contributions are computed for every patient; tier thresholds are absolute predicted probabilities (Low <12%, Medium 12–<30%, High ≥30%). |
+| Interpretable risk engine | L2 logistic regression on 8 clinically directional pre-snapshot features including eGFR, LDL, and abnormal lab/vital flags. Exact per-feature log-odds contributions are computed for every patient; tier thresholds are absolute probabilities (Low <12%, Medium 12–<23.5%, High ≥23.5%) with the High cutoff selected for alert burden. |
 | Detected care gaps / red flags | Deterministic rules in `pipeline/features.py` cover diabetes monitoring and control, blood-pressure monitoring and control, therapy omissions, renal monitoring and eGFR, lipid therapy, inhaler therapy, follow-up continuity, polypharmacy, and rising/declining trends. |
 | Interactive clinician dashboard | Vanilla JS + SVG app in `static/` served by Flask (`app.py`). Patient roster, risk ring, 30-second brief, driver bars, gap cards, four-panel trend charts, active problems/medications, filterable encounter timeline, slide-over evidence drawer, cohort overview, and model card. |
 | 30-second pre-visit brief grounded in citations | `pipeline/briefs.py` composes a structured brief; every sentence carries evidence keys that resolve to exact observations, encounters, conditions, medications, or procedures in the patient's `evidence` map. The UI lets a clinician click any citation chip and inspect the source row. |
-| Stretch: LLM for tabular/structured data | All 827 bundled briefs are rewritten by `gpt-4o-mini` via `pipeline/llm_enrich.py`. Each grounded fact is rewritten one-for-one; strict validation rejects any added/dropped number, changed time window, flipped negation, or missing fact, with corrective retries and deterministic fallback. See [Grounded LLM rewrite](#5-stretch-goal--grounded-llm-rewrite-gpt-4o-mini). |
+| Stretch: LLM for tabular/structured data | All 742 bundled briefs are rewritten by `gpt-4o-mini` via `pipeline/llm_enrich.py`. Each grounded fact is rewritten one-for-one; strict validation rejects any added/dropped number, changed time window, flipped negation, or missing fact, with corrective retries and deterministic fallback. See [Grounded LLM rewrite](#5-stretch-goal--grounded-llm-rewrite-gpt-4o-mini). |
 | Stretch: direct FHIR R4 ingestion | `pipeline/fhir_ingest.py` converts HL7 FHIR R4 Bundles (`Patient`, `Encounter`, `Condition`, `Observation` including BP panels, `MedicationRequest/Statement`, `Procedure`) into Synthea-compatible CSV tables. A sample bundle and expected output are included. |
 
 ## Quick start
@@ -100,11 +100,11 @@ The six tests cover temporal leakage, future-record exclusion, tier thresholds, 
   - trend charts;
   - timeline events; and
   - every evidence item referenced by the brief.
-- **Outcome label.** Any `emergency` or `inpatient` encounter with `START` strictly after the snapshot and `<= snapshot + 365 days`. Urgent care is not counted as the primary endpoint.
-- **Cohort filters.** Age ≥18 at snapshot, alive at snapshot, and at least one encounter in the previous 730 days. From 1,171 Synthea patients this yields **827 adults** with an observed 12-month event rate of **25.2%**.
-- **Temporal validation.** The temporal holdout trains only on snapshots before **2019-01-01** (`n=353`, 103 events) and evaluates snapshots on/after that date (`n=474`, 105 events). Hyperparameter `C` is selected by stratified CV *inside the historical training partition only*. The final dashboard model is then refit on all 827 eligible snapshots after validation.
+- **Outcome label.** An emergency encounter or a **non-elective acute inpatient admission** with `START` strictly after the snapshot and `<= snapshot + 365 days`. Planned surveillance, rehabilitation, gynecology/surgical admissions, and neoplasm-related inpatient admissions are excluded by encounter description/reason rules; urgent care is not counted.
+- **Cohort filters.** Age ≥18 at snapshot, alive at snapshot, and at least one encounter in the previous 730 days. From 1,171 Synthea patients this yields 827 adults with two-year prior activity; the final dashboard/validation cohort is **742 snapshots** from 2018-01-27 through 2019-04-29 after excluding 85 pre-2018 snapshots. Observed 12-month unplanned acute event rate: **14.15%**.
+- **Temporal validation.** Training uses **3,553 historical annual landmarks** from 2013-01-01 through 2017-01-01 (`502` events, 14.13%). The latest training outcome window ends **2018-01-01**. Test uses **742 future snapshots** from 2018-01-27 through 2019-04-29 (`105` events, 14.15%). No training outcome window overlaps the test period. `C` is selected by patient-grouped 5-fold CV inside historical training landmarks only; the final dashboard model is refit on 4,295 rows (historical landmarks + current snapshots).
 
-The built artifact also includes `data/processed/eval_cohort.csv` — the de-identified modelling table with `snapshot_date`, `label_unplanned_12m`, predicted risk, and every feature for audit.
+The built artifacts include `data/processed/eval_cohort.csv` (742 current snapshots), `data/processed/train_history.csv` (3,553 purged training landmarks), and `data/processed/temporal_holdout.csv` (test probabilities) for audit.
 
 ### 2. Interpretable risk engine
 
@@ -114,39 +114,41 @@ The model is deliberately small and transparent: an L2-regularized logistic regr
 
 | Feature | Final standardized coefficient | Clinical meaning |
 |---|---:|---|
-| ED / inpatient encounters, prior 24 months | +0.325 | Prior acute utilization is the strongest signal. |
-| All encounters, prior 24 months | +0.184 | Overall care intensity / disease burden proxy. |
-| Ambulatory visits, prior 12 months | +0.182 | Frequent planned contact can signal brittle chronic disease. |
-| Procedures, prior 12 months | +0.152 | Procedure intensity adds burden signal. |
-| Active chronic conditions | +0.128 | Multimorbidity count across diabetes, hypertension, CKD, heart disease, asthma/COPD, etc. |
-| Age | +0.115 | Older age raises risk. |
-| Active medication burden | +0.093 | Polypharmacy proxy. |
-| Active conditions (all) | +0.091 | Total active problem-list burden. |
+| Procedures, prior 12 months (log-scaled) | +0.279 | Procedure intensity adds burden signal. |
+| Encounters, prior 24 months (log-scaled) | +0.238 | Overall care intensity / disease burden proxy. |
+| Active conditions (all) | +0.048 | Total active problem-list burden. |
+| Unplanned acute encounters, prior 24 months (log-scaled) | +0.049 | Prior acute utilization after removing planned admissions. |
+| Ambulatory visits, prior 12 months (log-scaled) | +0.072 | Frequent planned contact can signal brittle chronic disease. |
+| eGFR <60 | +0.076 | Renal impairment is a direct lab risk flag in the model. |
+| LDL ≥130 mg/dL | +0.027 | Uncontrolled lipid burden is a direct lab feature. |
+| Abnormal lab / vital flags (eGFR<60 + LDL≥130 + BMI≥30) | +0.025 | Aggregate lab/vital abnormality count. |
 
-All retained coefficients point in the clinically expected direction. A coefficient is not a causal effect; it is the model's exact log-odds weight.
+All eight retained coefficients are positive and clinically directional. Age, comorbidity count, medication burden, and worsening-trend count were tested but dropped after the purged refit produced non-directional or negligible coefficients; those signals remain in the care-gap layer. A coefficient is not a causal effect; it is the model's exact log-odds weight.
 
-**Performance (temporal holdout, 2019+ snapshots):**
+**Performance (purged temporal holdout, 742 future snapshots):**
 
 | Metric | Value |
 |---|---:|
-| ROC-AUC | **0.698** |
-| PR-AUC | **0.487** (event prevalence 22.1%) |
-| Brier score | **0.156** |
-| Log loss | **0.489** |
-| Sensitivity at High tier (≥30%) | **61.9%** |
-| Specificity at High tier | **66.7%** |
-| PPV at High tier | **34.6%** |
-| NPV at High tier | **86.0%** |
-| Top-decile case capture | **27.6%** |
-| 5-fold CV ROC-AUC (all rows) | **0.741** |
+| ROC-AUC | **0.678** |
+| PR-AUC | **0.344** (event prevalence 14.15%) |
+| Brier score | **0.110** |
+| Log loss | **0.372** |
+| High-tier threshold | **23.49%** (selected only on training OOF) |
+| Test snapshots flagged High | **71 / 742 (9.6%)** |
+| Sensitivity at High tier | **31.4%** |
+| Specificity at High tier | **94.0%** |
+| PPV at High tier | **46.5%** |
+| NPV at High tier | **89.3%** |
+| Top-decile case capture | **32.4%** |
+| 5-fold patient-grouped CV ROC-AUC | **0.665** (3,553 training landmarks) |
 
 **Risk tiers.** Absolute predicted probability, not a rank percentile:
 
 - **Low:** `< 12%`
-- **Medium:** `12% – <30%`
-- **High:** `≥ 30%`
+- **Medium:** `12% – <23.5%`
+- **High:** `≥ 23.5%`
 
-Cohort mix: 202 High · 523 Medium · 102 Low. Mean predicted risk in the cohort (25.2%) tracks the observed 12-month event rate (25.2%).
+Cohort mix: **72 High · 251 Medium · 419 Low**. Mean predicted risk in the cohort (14.08%) tracks the observed 12-month unplanned event rate (14.15%). The High-tier cutoff is selected on training OOF for PPV ≥40% and sensitivity ≥25%, then frozen for the test period; at test it flags only 9.6% of snapshots while raising PPV from 34.6% to 46.5% (alert burden controlled).
 
 **Explainability.** For every patient and every feature:
 
@@ -155,7 +157,7 @@ Cohort mix: 202 High · 523 Medium · 102 Low. Mean predicted risk in the cohort
 3. Values are sorted into positive drivers and protective factors in the UI, with evidence links for the underlying encounters/conditions/medications.
 4. Missing lab values are mean-imputed only inside the model pipeline and flagged as `imputed`; the care-gap layer separately reports missing or overdue labs as a gap instead of pretending they are normal.
 
-The model uses utilization and burden features rather than raw lab values because the synthetic lab series is sparse and missingness is strongly informative; lab/vital abnormalities are surfaced through the deterministic care-gap and trend layer where they can be explained directly with timestamps and values.
+The model now includes direct lab/vital features — eGFR <60, LDL ≥130 mg/dL, and an abnormal lab/vital flag count (eGFR, LDL, BMI) — alongside utilization and active-condition burden. Sparse HbA1c/SBP measurements did not retain a stable positive direction in the synthetic data, so they remain in the deterministic care-gap and trend layer where they are explained with timestamps and values rather than forced into the score.
 
 ### 3. Care-gap and red-flag detection
 
@@ -218,7 +220,7 @@ Every statement carries **evidence keys** such as `obs:178858`, `enc:341246…`,
 
 ### 5. Stretch goal — grounded LLM rewrite (gpt-4o-mini)
 
-All **827 bundled patient briefs** in `data/processed` were rewritten by `gpt-4o-mini` and accepted by the strict validator; zero patients needed a deterministic fallback. The working key is stored only in the local gitignored `.env` (mode 600), or can be supplied through `CAREGAP_LLM_ENV_FILE`; it is not tracked by git and is not needed to run the app because the briefs are precomputed.
+All **742 bundled patient briefs** in `data/processed` were rewritten by `gpt-4o-mini` and accepted by the strict validator; zero patients needed a deterministic fallback. The working key is stored only in the local gitignored `.env` (mode 600), or can be supplied through `CAREGAP_LLM_ENV_FILE`; it is not tracked by git and is not needed to run the app because the briefs are precomputed.
 
 Regenerate after `python -m pipeline.build_dataset` (which resets briefs to deterministic):
 
@@ -245,7 +247,7 @@ How hallucination and drift are controlled:
 4. Validation failures trigger up to two corrective retries with the validator's error. If still invalid, the patient keeps the deterministic brief.
 5. Accepted rewrites inherit the original fact's full source-record citation list, so the UI still shows `N/N statements cited` and every chip resolves to source rows.
 
-Run stats for the bundled build: **827/827 accepted** (811 in the clean pass + 16 retried after transient DNS/connection/timeout errors), **0 final failures**, 514,588 input tokens and 207,458 output tokens across all briefs on `gpt-4o-mini` (~$0.20 at published rates), max brief length 200 words.
+Run stats for the bundled build: **742/742 accepted** (727 in the clean pass + 15 retried after transient DNS/connection/timeout errors), **0 final failures**, 458,749 input tokens and 186,066 output tokens across all briefs on `gpt-4o-mini` (~$0.18 at published rates), max brief length 202 words.
 
 ### 6. Stretch goal — direct FHIR R4 ingestion
 
@@ -282,7 +284,7 @@ with a sufficiently large cohort (the demo bundle is one patient and is intentio
 5. **Trends over time** — one large evidence-linked chart for the primary trend (SBP/HbA1c/eGFR/LDL, falling back to BMI/glucose/creatinine when missing) plus a quiet `Measurements` list that switches the chart. Reference/goal lines are dashed; every point opens its source observation.
 6. **Active problems & medications** — clickable active lists; **Snapshot utilization** summarizes prior ED, inpatient, encounters, and last-visit recency.
 7. **Encounter timeline** — chronological, newest first, with class badges and filters for All / Unscheduled-acute / Routine. Each row opens the source encounter.
-8. **Cohort view** — tier mix, common gaps, 20-bin predicted-risk histogram with 12%/30% thresholds, high-risk queue; click a row to open that patient.
+8. **Cohort view** — tier mix, common gaps, 20-bin predicted-risk histogram with current tier thresholds (12% and 23.5%), high-risk queue; click a row to open that patient.
 9. **Model & validation** — temporal holdout metrics, calibration table, threshold performance, coefficient card, zero-leakage contract, limitations, and end-to-end architecture.
 
 ![Evidence drawer](docs/screenshots/evidence.png)
@@ -371,7 +373,7 @@ The follow-up research pass checked Canva healthcare/startup pitch-deck collecti
 
 | Criterion | Weight | Where it is addressed |
 |---|---:|---|
-| Clinical & analytical rigor | 30% | Explicit per-patient temporal landmark; strict >= snapshot cutoff; outcome strictly future 365 days; temporal holdout train before 2019 / test after; missing labs flagged; clinically meaningful utilization + burden features; deterministic chronic-care gap rules; calibration table and Brier score in model view; audit CSV exported. |
+| Clinical & analytical rigor | 30% | Purged temporal validation (3,553 historical landmarks with windows ending ≤2018-01-01; 742 future snapshots ≥2018-01-27; no outcome-window overlap); strict ≥ snapshot feature cutoff; emergency/non-elective acute inpatient outcome excluding planned admissions; lab/vital features in the model; deterministic chronic-care gap rules; calibration table and Brier score; audit CSVs. |
 | Explainability & trust | 30% | Exact linear per-feature contributions (not black-box approximations); positive vs protective drivers with plain-language strings and evidence links; absolute risk tiers; missingness flags; evidence drawer resolves to CSV line; deterministic fallback and strict validation for LLM brief; model card with limitations. |
 | Usability & UX design | 20% | Scannable clinician-first hierarchy: brief first, then reasoning/gaps, trends, active lists, timeline; warm paper / deep forest editorial visual language; accessible contrast, focus states, keyboard-friendly controls, mobile responsive layout; evidence drill-down without leaving the patient. |
 | Stretch goals | 20% | Optional LLM rewrite over structured EHR facts with closed evidence table and citation validator; direct FHIR R4 ingestion including BP component observations; both have executable sample paths. |
@@ -379,12 +381,14 @@ The follow-up research pass checked Canva healthcare/startup pitch-deck collecti
 ## Assumptions and limitations
 
 - **Synthetic data.** Synthea approximates disease progression and care patterns; coefficients and event rates are not clinical truth. The sample also contains repeated/duplicated-like encounters for a few old patients, which is why count features are log-scaled and strict temporal validation is reported rather than a single optimistic random-split number.
-- **Retrospective landmark choice.** The snapshot is set 365 days before each patient's last recorded event so a full follow-up window exists in this static extract. A deployed system would use a real-time cutoff (e.g. today's visit) and would need prospective monitoring.
+- **Rolling-origin, not patient-disjoint.** Historical training landmarks and future test snapshots can come from the same patients, but their outcome windows never overlap. Patient-disjoint external validation remains future work. A deployed system would use a real-time cutoff and prospective monitoring.
+- **Planned-admission rule is transparent, not perfect.** The outcome uses encounter class plus description/reason rules to exclude planned surveillance, rehabilitation, gynecology/surgical, and neoplasm-related admissions; residual coding misclassification is possible.
 - **No causal claims.** Driver bars explain model output, not what happens if a clinician changes therapy.
 - **Missingness is informative.** Lab values are sparse in Synthea; missing labs are mean-imputed only for the risk model and are never treated as normal by the care-gap layer.
-- **Age and sex** are not excluded from the cohort; adult eligibility is age ≥18. Sex and female/male demographic fields are not retained in the final model because they did not improve temporal performance after the other features.
+- **Age and sex** are displayed for clinicians and adult eligibility is age ≥18, but neither is retained as a final model feature: under the purged refit they did not keep a positive, stable direction. Age was dropped from the final feature set.
 - **Care-gap rules are deliberately conservative and transparent.** Some flags (e.g. therapy omission) depend on the active medication list and should prompt chart review rather than dictate treatment.
 - **LLM grounding is strict, not a clinical trial.** Bundled briefs are `gpt-4o-mini` rewrites validated one fact at a time for exact numbers, time windows, negation, and source citations. If no key is configured, `build_dataset` creates deterministic briefs and `llm_enrich` can be rerun to restore LLM rewrites.
+- **Alert burden is handled explicitly.** The High-tier cutoff is selected on patient-grouped OOF for PPV ≥40% and sensitivity ≥25%; test flagging is 9.6% with 46.5% PPV. Thresholds and operating points are stored in `metrics.json` and shown in the UI.
 - **Not for clinical use.** This is a hackathon decision-support prototype built on synthetic data, not a validated medical device.
 
 ## Data attribution

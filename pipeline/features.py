@@ -13,11 +13,11 @@ import numpy as np
 import pandas as pd
 
 from .domain import (
-    ACUTE_UNPLANNED_CLASSES,
     CHRONIC_CATEGORIES,
     CHRONIC_CATEGORY_LABELS,
     LAB_RECENCY_DAYS,
     condition_categories,
+    is_unplanned_acute_encounter,
     medication_classes,
 )
 
@@ -134,13 +134,6 @@ DESCRIPTION_TO_OBS_KEY = {
 }
 
 FEATURE_META = [
-    {"key": "age", "label": "Age", "unit": "years", "kind": "numeric"},
-    {
-        "key": "comorbidity_count",
-        "label": "Active chronic conditions",
-        "unit": "conditions",
-        "kind": "count",
-    },
     {
         "key": "active_condition_count",
         "label": "Active conditions (all)",
@@ -162,13 +155,6 @@ FEATURE_META = [
         "raw_key": "unplanned_730_count",
     },
     {
-        "key": "log_active_med_count",
-        "label": "Active medication burden (log-scaled)",
-        "unit": "medications",
-        "kind": "medication",
-        "raw_key": "active_med_count",
-    },
-    {
         "key": "log_proc_365",
         "label": "Procedures, prior 12 months (log-scaled)",
         "unit": "procedures",
@@ -181,6 +167,14 @@ FEATURE_META = [
         "unit": "visits",
         "kind": "utilization",
         "raw_key": "amb_365",
+    },
+    {"key": "egfr_low", "label": "eGFR <60", "kind": "lab"},
+    {"key": "ldl_high", "label": "LDL ≥130 mg/dL", "kind": "lab"},
+    {
+        "key": "clinical_red_flag_count",
+        "label": "Abnormal lab / vital flags",
+        "unit": "flags",
+        "kind": "count",
     },
 ]
 
@@ -766,7 +760,9 @@ def extract_patient_snapshot(
     urgent_12m = [e for e in encounters_12m if e["encounter_class"] == "urgentcare"]
     amb_365 = [e for e in encounters_12m if e["encounter_class"] == "ambulatory"]
     unplanned_730 = [
-        e for e in encounters_730 if e["encounter_class"] in ACUTE_UNPLANNED_CLASSES
+        e
+        for e in encounters_730
+        if is_unplanned_acute_encounter(e["encounter_class"], e["description"], e["reason"])
     ]
     procs_365 = [p for p in prior_procs if p["t"] >= start_12m]
     obs_365 = (
@@ -783,6 +779,18 @@ def extract_patient_snapshot(
     active_chronic_keys = [c["k"] for c in active_chronic]
     active_condition_count = len({c["description"] for c in active_conditions})
     active_med_count = len(active_meds)
+    egfr_recent = _latest_in_window(series.get("egfr"), snapshot, 540)
+    ldl_recent = _latest_in_window(series.get("ldl"), snapshot, 540)
+    bmi_recent = _latest_in_window(series.get("bmi"), snapshot, 540)
+    egfr_low = 1.0 if egfr_recent and egfr_recent["v"] < 60 else 0.0
+    ldl_high = 1.0 if ldl_recent and ldl_recent["v"] >= 130 else 0.0
+    bmi_high = 1.0 if bmi_recent and bmi_recent["v"] >= 30 else 0.0
+    clinical_red_flag_count = float(egfr_low + ldl_high + bmi_high)
+    worsening_trend_count = float(
+        int(deltas.get("hba1c", (None, None, None))[0] is not None and deltas["hba1c"][0] >= 0.5)
+        + int(deltas.get("sbp", (None, None, None))[0] is not None and deltas["sbp"][0] >= 10)
+        + int(deltas.get("egfr", (None, None, None))[0] is not None and deltas["egfr"][0] <= -10)
+    )
 
     gaps = _care_gaps(
         snapshot=snapshot,
@@ -811,6 +819,11 @@ def extract_patient_snapshot(
         "log_active_med_count": float(np.log1p(active_med_count)),
         "log_proc_365": float(np.log1p(len(procs_365))),
         "log_amb_365": float(np.log1p(len(amb_365))),
+        "egfr_low": egfr_low,
+        "ldl_high": ldl_high,
+        "bmi_high": bmi_high,
+        "clinical_red_flag_count": clinical_red_flag_count,
+        "worsening_trend_count": worsening_trend_count,
         "amb_365": float(len(amb_365)),
         "log_enc_180": float(np.log1p(len(encounters_180))),
         "log_obs_365": float(np.log1p(len(obs_365))),
@@ -825,6 +838,17 @@ def extract_patient_snapshot(
     }
 
     gap_ev_keys = _dedupe(k for gap in gaps for k in gap["evidence_keys"])
+    red_flag_ev_keys = _dedupe(
+        ([egfr_recent["k"]] if egfr_recent else [])
+        + ([ldl_recent["k"]] if ldl_recent else [])
+        + ([bmi_recent["k"]] if bmi_recent else [])
+    )
+    trend_ev_keys = _dedupe(
+        k
+        for key in ("hba1c", "sbp", "egfr")
+        for k in (deltas.get(key, (None, None, None))[1], deltas.get(key, (None, None, None))[2])
+        if k
+    )
     feature_evidence: Dict[str, List[str]] = {
         "age": [f"patient:{patient['Id']}"],
         "female": [f"patient:{patient['Id']}"],
@@ -835,6 +859,11 @@ def extract_patient_snapshot(
         "log_active_med_count": [m["k"] for m in active_meds],
         "log_proc_365": [p["k"] for p in procs_365],
         "log_amb_365": [e["k"] for e in amb_365],
+        "egfr_low": [egfr_recent["k"]] if egfr_recent else [],
+        "ldl_high": [ldl_recent["k"]] if ldl_recent else [],
+        "bmi_high": [bmi_recent["k"]] if bmi_recent else [],
+        "clinical_red_flag_count": red_flag_ev_keys,
+        "worsening_trend_count": trend_ev_keys,
         "care_gap_count": gap_ev_keys,
     }
     feature_evidence = {k: _dedupe(v) for k, v in feature_evidence.items()}

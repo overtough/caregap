@@ -117,6 +117,16 @@
     return String(tier || "").toLowerCase();
   }
 
+  function currentTierCuts() {
+    const cuts = state.cohort?.meta?.tier_cuts || state.metrics?.tier_cuts || { low_max: 0.12, high_min: 0.3 };
+    return { low_max: Number(cuts.low_max), high_min: Number(cuts.high_min) };
+  }
+
+  function pctCut(value) {
+    const pct = Number(value) * 100;
+    return `${Math.abs(pct - Math.round(pct)) < 0.05 ? Math.round(pct) : pct.toFixed(1)}%`;
+  }
+
   function cleanCondition(text) {
     return String(text || "").replace("(disorder)", "").replace("(finding)", "").trim();
   }
@@ -158,8 +168,8 @@
     renderTierFilters();
     const tv = state.metrics.temporal_validation || {};
     $("#sidebar-foot").innerHTML = `
-      <strong>Strict temporal validation</strong><br/>
-      Train before 2019 · test 2019+ · ROC-AUC ${Number(tv.roc_auc || 0).toFixed(3)}<br/>
+      <strong>Purged temporal validation</strong><br/>
+      ${tv.train_n || 0} historical landmarks → ${tv.n || 0} future snapshots · ROC-AUC ${Number(tv.roc_auc || 0).toFixed(3)}<br/>
       Synthetic Synthea cohort · no patient identifiers.
     `;
     $("#topbar-stamp").textContent = `Synthea synthetic · ${meta.n_patients} adults · snapshot window ${meta.snapshot_min} → ${meta.snapshot_max}`;
@@ -514,17 +524,29 @@
     $("#drawer-scrim").hidden = false;
   }
 
+  let evidenceTrigger;
+
   function openEvidence(keys) {
     if (!state.patient) return;
     const valid = (keys || []).filter((key) => state.patient.evidence[key]);
     if (!valid.length) return;
+    evidenceTrigger = document.activeElement;
     state.drawerKeys = valid;
     state.drawerLimit = valid.length > 30 ? 30 : valid.length;
     renderDrawer();
+    $("#drawer-body").scrollTop = 0;
+    $("#app").inert = true;
+    $("#evidence-drawer").inert = false;
+    $("#drawer-close").focus({ preventScroll: true });
   }
 
   function closeDrawer() {
     const drawer = $("#evidence-drawer");
+    if (!drawer.classList.contains("open")) return;
+    $("#app").inert = false;
+    evidenceTrigger?.focus({ preventScroll: true });
+    evidenceTrigger = null;
+    drawer.inert = true;
     drawer.classList.remove("open");
     drawer.setAttribute("aria-hidden", "true");
     $("#drawer-scrim").hidden = true;
@@ -593,9 +615,10 @@
   }
 
   function riskExplanation(risk) {
-    if (risk.tier === "High") return `At or above the 30% escalation threshold for the next 12 months`;
-    if (risk.tier === "Medium") return `Between 12% and 30% predicted probability for the next 12 months`;
-    return `Below the 12% threshold for the next 12 months`;
+    const cuts = currentTierCuts();
+    if (risk.tier === "High") return `At or above the ${pctCut(cuts.high_min)} escalation threshold for the next 12 months`;
+    if (risk.tier === "Medium") return `Between ${pctCut(cuts.low_max)} and ${pctCut(cuts.high_min)} predicted probability for the next 12 months`;
+    return `Below the ${pctCut(cuts.low_max)} threshold for the next 12 months`;
   }
 
   function renderBrief(patient) {
@@ -607,7 +630,7 @@
         <div class="brief-block">
           <h3>${esc(block.heading)}</h3>
           ${(block.statements || [])
-            .map((statement) => `<p>${esc(statement.text)}${citeChips(statement.citations, 3)}</p>`)
+            .map((statement) => `<p>${esc(statement.text)}${citeChips(statement.citations, 1)}</p>`)
             .join("")}
         </div>`
       )
@@ -1031,6 +1054,7 @@
 
   // ---------- Cohort risk distribution ----------
   function renderRiskHistogram(patients) {
+    const cuts = currentTierCuts();
     const bins = 20;
     const counts = Array(bins).fill(0);
     for (const p of patients) {
@@ -1056,7 +1080,7 @@
       svg += `<line class="grid-line" x1="${x0}" y1="${yy.toFixed(1)}" x2="${x1}" y2="${yy.toFixed(1)}"/>`;
       svg += `<text x="${x0 - 9}" y="${(yy + 3).toFixed(1)}" text-anchor="end">${val}</text>`;
     }
-    for (const threshold of [0.12, 0.3]) {
+    for (const threshold of [cuts.low_max, cuts.high_min]) {
       const tx = x0 + threshold * (x1 - x0);
       svg += `<line class="threshold-line" x1="${tx.toFixed(1)}" y1="${y1}" x2="${tx.toFixed(1)}" y2="${y0}"/>`;
       svg += `<text class="threshold-label" x="${(tx + 5).toFixed(1)}" y="${(y1 - 8).toFixed(1)}">${Math.round(threshold * 100)}%</text>`;
@@ -1064,7 +1088,7 @@
     counts.forEach((count, index) => {
       if (!count) return;
       const start = index / bins;
-      const tier = start < 0.12 ? "low" : start < 0.3 ? "medium" : "high";
+      const tier = start < cuts.low_max ? "low" : start < cuts.high_min ? "medium" : "high";
       const x = x0 + index * bw + 1.5;
       const barWidth = bw - 3;
       const barHeight = (count / maxCount) * (y0 - y1);
@@ -1081,6 +1105,7 @@
   }
 
   function renderRiskDistributionCard(patients) {
+    const cuts = currentTierCuts();
     const low = patients.filter((p) => p.risk_tier === "Low").length;
     const medium = patients.filter((p) => p.risk_tier === "Medium").length;
     const high = patients.filter((p) => p.risk_tier === "High").length;
@@ -1089,7 +1114,7 @@
         <div class="card-head">
           <div>
             <h2 class="card-title" id="risk-dist-title">Predicted risk distribution</h2>
-            <p class="card-desc">${patients.length} patients · 12-month predicted probability · tier thresholds at 12% and 30%</p>
+            <p class="card-desc">${patients.length} patients · 12-month predicted probability · tier thresholds at ${pctCut(cuts.low_max)} and ${pctCut(cuts.high_min)}</p>
           </div>
           <div class="risk-hist-legend">
             <span><i class="legend-dot low"></i>Low <b>${low}</b></span>
@@ -1104,6 +1129,7 @@
   // ---------- Cohort view ----------
   function renderCohort() {
     const meta = state.cohort.meta;
+    const cuts = currentTierCuts();
     const patients = state.cohort.patients;
     const high = meta.tier_counts?.High || 0;
     const medium = meta.tier_counts?.Medium || 0;
@@ -1138,16 +1164,16 @@
         </div>
         <div class="kpi-grid">
           <div class="kpi"><div class="metric-label">Patients</div><strong>${meta.n_patients}</strong><small>adult synthetic patients in the cohort</small></div>
-          <div class="kpi"><div class="metric-label">High-risk tier</div><strong>${high}</strong><small>${Math.round((high / total) * 100)}% meet the ≥30% risk threshold</small></div>
+          <div class="kpi"><div class="metric-label">High-risk tier</div><strong>${high}</strong><small>${Math.round((high / total) * 100)}% meet the ${pctCut(cuts.high_min)} risk threshold</small></div>
           <div class="kpi"><div class="metric-label">Open care gaps</div><strong>${totalGaps.toLocaleString()}</strong><small>structured flags across the cohort</small></div>
-          <div class="kpi"><div class="metric-label">Temporal holdout AUC</div><strong>${Number(tv.roc_auc || 0).toFixed(3)}</strong><small>trained before 2019 · evaluated on future snapshots</small></div>
+          <div class="kpi"><div class="metric-label">Temporal holdout AUC</div><strong>${Number(tv.roc_auc || 0).toFixed(3)}</strong><small>purged holdout · ${tv.train_n || 0} historical landmarks → ${tv.n || 0} future snapshots</small></div>
         </div>
         <div class="cohort-grid">
           <section class="card card-pad">
             <div class="card-head">
               <div>
                 <h2 class="card-title">Tier mix</h2>
-                <p class="card-desc">Absolute probability bands set before validation: Low &lt;12%, Medium 12–30%, High ≥30%</p>
+                <p class="card-desc">Absolute probability bands set before validation: Low &lt;${pctCut(cuts.low_max)}, Medium ${pctCut(cuts.low_max)}–${pctCut(cuts.high_min)}, High ≥${pctCut(cuts.high_min)}</p>
               </div>
             </div>
             <div class="stack-bar" role="img" aria-label="Risk tier distribution: ${high} high, ${medium} medium, ${low} low">
@@ -1156,9 +1182,9 @@
               <i class="seg-low" style="width:${(low / total) * 100}%"></i>
             </div>
             <div class="tier-rows">
-              <div class="tier-row"><i class="legend-dot high"></i><span>High</span><span class="tier-range">≥30%</span><b>${high}</b><span class="tier-share">${Math.round((high / total) * 100)}%</span></div>
-              <div class="tier-row"><i class="legend-dot medium"></i><span>Medium</span><span class="tier-range">12–30%</span><b>${medium}</b><span class="tier-share">${Math.round((medium / total) * 100)}%</span></div>
-              <div class="tier-row"><i class="legend-dot low"></i><span>Low</span><span class="tier-range">&lt;12%</span><b>${low}</b><span class="tier-share">${Math.round((low / total) * 100)}%</span></div>
+              <div class="tier-row"><i class="legend-dot high"></i><span>High</span><span class="tier-range">≥${pctCut(cuts.high_min)}</span><b>${high}</b><span class="tier-share">${Math.round((high / total) * 100)}%</span></div>
+              <div class="tier-row"><i class="legend-dot medium"></i><span>Medium</span><span class="tier-range">${pctCut(cuts.low_max)}–${pctCut(cuts.high_min)}</span><b>${medium}</b><span class="tier-share">${Math.round((medium / total) * 100)}%</span></div>
+              <div class="tier-row"><i class="legend-dot low"></i><span>Low</span><span class="tier-range">&lt;${pctCut(cuts.low_max)}</span><b>${low}</b><span class="tier-share">${Math.round((low / total) * 100)}%</span></div>
             </div>
             <p class="tier-mean">Mean predicted risk <b>${Math.round((meta.mean_risk || 0) * 100)}%</b> · observed 12-month event rate <b>${Math.round((meta.event_rate || 0) * 100)}%</b></p>
             <p class="explain-note">Tier cutoffs are fixed probability bands, not rank percentiles.</p>
@@ -1208,9 +1234,10 @@
     const cv = m.cv_metrics || {};
     const features = [...(m.features || [])].sort((a, b) => Math.abs(b.coefficient) - Math.abs(a.coefficient));
     const maxCoef = Math.max(1e-9, ...features.map((f) => Math.abs(f.coefficient)));
+    const fmtBin = (bin) => String(bin).replace(/\d+\.\d+/g, (match) => Number(match).toFixed(2));
     const calRows = (tv.calibration_quintiles || [])
       .map(
-        (row) => `<tr><td class="num">${esc(row.bin)}</td><td class="num">${row.n}</td><td class="num">${(row.mean_predicted * 100).toFixed(1)}%</td><td class="num">${(row.observed_rate * 100).toFixed(1)}%</td></tr>`
+        (row) => `<tr><td class="num">${esc(fmtBin(row.bin))}</td><td class="num">${row.n}</td><td class="num">${(row.mean_predicted * 100).toFixed(1)}%</td><td class="num">${(row.observed_rate * 100).toFixed(1)}%</td></tr>`
       )
       .join("");
     const guards = Object.entries(m.leakage_guard || {})
@@ -1222,14 +1249,14 @@
         <div class="page-head">
           <div>
             <h1>Model &amp; validation</h1>
-            <p>An L2-regularized logistic model on ${m.feature_count} pre-snapshot features. No patient labels are used as inputs; all features are locked at the snapshot and the outcome window is strictly prospective.</p>
+            <p>An L2-regularized logistic model on ${m.feature_count} pre-snapshot features including utilization, active condition burden, eGFR, LDL and abnormal lab/vital flags. No patient labels are used as inputs; all features are locked at the snapshot and the outcome window is strictly prospective.</p>
           </div>
         </div>
-        <div class="metric-grid" style="grid-template-columns:repeat(4,minmax(0,1fr))">
+        <div class="metric-grid">
           <div class="metric-card"><div class="metric-label">Temporal ROC-AUC</div><strong>${Number(tv.roc_auc || 0).toFixed(3)}</strong><small>${tv.n} future snapshots · ${tv.events} events</small></div>
           <div class="metric-card"><div class="metric-label">PR-AUC</div><strong>${Number(tv.pr_auc || 0).toFixed(3)}</strong><small>event prevalence ${(tv.event_rate * 100).toFixed(1)}%</small></div>
           <div class="metric-card"><div class="metric-label">Brier score</div><strong>${Number(tv.brier || 0).toFixed(3)}</strong><small>lower is better; calibration-sensitive</small></div>
-          <div class="metric-card"><div class="metric-label">5-fold CV ROC-AUC</div><strong>${Number(cv.roc_auc || 0).toFixed(3)}</strong><small>all rows · out-of-fold</small></div>
+          <div class="metric-card"><div class="metric-label">5-fold CV ROC-AUC</div><strong>${Number(cv.roc_auc || 0).toFixed(3)}</strong><small>patient-grouped OOF · ${cv.n_rows || 0} training landmarks</small></div>
         </div>
         <div class="model-grid">
           <div class="stack">
@@ -1237,11 +1264,11 @@
               <div class="card-head">
                 <div>
                   <h2 class="card-title">Temporal validation</h2>
-                  <p class="card-desc">Train snapshots before ${esc(tv.split_date || "2019-01-01")} (${tv.train_n} rows · ${tv.train_events} events). Test snapshots from ${esc(tv.split_date || "2019-01-01")} onward (${tv.n} rows · ${tv.events} events). No test-period record is used to fit the model.</p>
+                  <p class="card-desc">Historical training landmarks ${esc(tv.train_snapshot_min || "2013-01-01")} → ${esc(tv.train_snapshot_max || "2017-01-01")} (${tv.train_n} rows · ${tv.train_events} events; outcome windows end ${esc(tv.train_window_end_max || "")}). Test snapshots ${esc(tv.test_snapshot_min || "")} → ${esc(tv.test_snapshot_max || "")} (${tv.n} rows · ${tv.events} events). No outcome-window overlap.</p>
                 </div>
                 <span class="meta-text">C = ${esc(tv.cv_selected_C)}</span>
               </div>
-              <div class="metric-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px">
+              <div class="metric-grid">
                 <div class="metric-card"><div class="metric-label">Sensitivity</div><strong>${Math.round((threshold.sensitivity || 0) * 100)}%</strong><small>${threshold.tp || 0} of ${(threshold.tp || 0) + (threshold.fn || 0)} events caught</small></div>
                 <div class="metric-card"><div class="metric-label">Specificity</div><strong>${Math.round((threshold.specificity || 0) * 100)}%</strong><small>${threshold.tn || 0} of ${(threshold.tn || 0) + (threshold.fp || 0)} non-events cleared</small></div>
                 <div class="metric-card"><div class="metric-label">PPV</div><strong>${Math.round((threshold.ppv || 0) * 100)}%</strong><small>precision for High tier</small></div>
@@ -1251,7 +1278,7 @@
                 <thead><tr><th>Predicted risk bin</th><th>n</th><th>Mean predicted</th><th>Observed event rate</th></tr></thead>
                 <tbody>${calRows}</tbody>
               </table>
-              <p class="explain-note">High-tier threshold ${Math.round((threshold.threshold || 0.3) * 100)}% flags ${threshold.flagged || 0} of ${tv.n} test snapshots. Top-decile case capture: ${Math.round((tv.top_decile_case_capture || 0) * 100)}%.</p>
+              <p class="explain-note">High-tier threshold ${pctCut(threshold.threshold || 0.3)} flags ${((threshold.flag_rate || 0) * 100).toFixed(1)}% of test snapshots (${threshold.flagged || 0} of ${tv.n}); chosen on training OOF for PPV ≥ ${Math.round((tv.threshold_selection?.target_ppv || 0.4) * 100)}% and sensitivity ≥ ${Math.round((tv.threshold_selection?.min_sensitivity || 0.25) * 100)}%. Top-decile case capture: ${Math.round((tv.top_decile_case_capture || 0) * 100)}%.</p>
             </section>
             <section class="card card-pad">
               <div class="card-head">
@@ -1282,7 +1309,7 @@
                   )
                   .join("")}
               </div>
-              <p class="explain-note">Every retained coefficient points in the clinically expected direction: rising age, comorbidity burden, prior utilization, procedure intensity, ambulatory use, and medication burden all increase predicted risk. Count features use log(1+x) to limit outlier dominance.</p>
+              <p class="explain-note">Every retained coefficient is positive and clinically directional: utilization, procedure intensity, ambulatory use, active condition burden, eGFR <60, LDL ≥130, and abnormal lab/vital flags all increase predicted risk. Count features use log(1+x) to limit outlier dominance.</p>
             </section>
             <section class="card card-pad">
               <div class="card-head">
@@ -1444,6 +1471,10 @@
   // Static listeners
   document.addEventListener("click", handleClick);
   document.addEventListener("keydown", (event) => {
+    if (state.drawerKeys.length) {
+      if (event.key === "Escape") closeDrawer();
+      return;
+    }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
       event.preventDefault();
       if (state.commandOpen) closeCommand();
@@ -1481,7 +1512,6 @@
       }
       return;
     }
-    if (event.key === "Escape") closeDrawer();
     if (event.key === "/" && !["INPUT", "TEXTAREA"].includes(document.activeElement?.tagName)) {
       event.preventDefault();
       $("#patient-search")?.focus();

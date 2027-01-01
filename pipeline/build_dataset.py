@@ -27,10 +27,10 @@ from .briefs import (
 )
 from .data_io import clean_name, group_by_patient, load_tables
 from .domain import (
-    ACUTE_UNPLANNED_CLASSES,
     CHRONIC_CATEGORY_LABELS,
     TIER_CUTS,
     condition_display_label,
+    is_unplanned_acute_encounter,
 )
 from .features import (
     CANONICAL_OBS,
@@ -52,6 +52,26 @@ PRIMARY_FEATURE_KEYS = [
     "creatinine",
     "dbp",
 ]
+
+TRAIN_ANCHORS = [
+    pd.Timestamp(f"{year}-01-01", tz="UTC") for year in range(2013, 2018)
+]
+
+
+def _has_unplanned_acute(events: pd.DataFrame | None) -> bool:
+    if events is None or events.empty:
+        return False
+    for row in events.itertuples(index=False):
+        reason = getattr(row, "REASONDESCRIPTION", "")
+        if pd.isna(reason):
+            reason = ""
+        if is_unplanned_acute_encounter(
+            getattr(row, "ENCOUNTERCLASS", ""),
+            getattr(row, "DESCRIPTION", ""),
+            reason,
+        ):
+            return True
+    return False
 
 
 def _iso_date(ts) -> str | None:
@@ -265,16 +285,13 @@ def build_cohort(raw_dir: Path) -> tuple[pd.DataFrame, Dict[str, Any], Dict[str,
             patient_procedures=proc_by.get(pid),
             snapshot=snapshot,
         )
-        # Label: unplanned emergency or acute inpatient encounter strictly in the future.
+        # Label: unplanned emergency or non-elective acute inpatient event in the future.
         future = (
             p_enc[(p_enc["START"] > snapshot) & (p_enc["START"] <= snapshot + pd.Timedelta(days=365))]
             if p_enc is not None
             else pd.DataFrame()
         )
-        label = int(
-            (not future.empty)
-            and future["ENCOUNTERCLASS"].isin(ACUTE_UNPLANNED_CLASSES).any()
-        )
+        label = int(_has_unplanned_acute(future))
         rows.append(
             {
                 "patient": patient,
@@ -288,6 +305,60 @@ def build_cohort(raw_dir: Path) -> tuple[pd.DataFrame, Dict[str, Any], Dict[str,
         )
         states[pid] = state
 
+    # Purged historical training landmarks: all outcome windows end before the test period.
+    train_history: List[Dict[str, Any]] = []
+    train_excluded = Counter()
+    for _, patient in patients.iterrows():
+        pid = str(patient["Id"])
+        p_enc = enc_by.get(pid)
+        if p_enc is None or p_enc.empty:
+            continue
+        birthdate = patient.get("BIRTHDATE")
+        death = patient.get("DEATHDATE")
+        last_encounter = p_enc["START"].max()
+        for anchor in TRAIN_ANCHORS:
+            if pd.notna(birthdate) and (anchor - birthdate).days / 365.25 < 18:
+                train_excluded["under_18"] += 1
+                continue
+            if pd.notna(death) and death <= anchor + pd.Timedelta(days=365):
+                train_excluded["death_in_window"] += 1
+                continue
+            prior_window = p_enc[
+                (p_enc["START"] <= anchor)
+                & (p_enc["START"] >= anchor - pd.Timedelta(days=730))
+            ]
+            if prior_window.empty:
+                train_excluded["no_encounter_in_prior_2y"] += 1
+                continue
+            if last_encounter < anchor + pd.Timedelta(days=365):
+                train_excluded["no_full_followup"] += 1
+                continue
+            state = extract_patient_snapshot(
+                patient=patient,
+                patient_encounters=p_enc,
+                patient_conditions=cond_by.get(pid),
+                patient_medications=med_by.get(pid),
+                patient_observations=obs_by.get(pid),
+                patient_procedures=proc_by.get(pid),
+                snapshot=anchor,
+            )
+            future = p_enc[
+                (p_enc["START"] > anchor)
+                & (p_enc["START"] <= anchor + pd.Timedelta(days=365))
+            ]
+            train_history.append(
+                {
+                    "patient_id": pid,
+                    "snapshot": anchor,
+                    "label": int(_has_unplanned_acute(future)),
+                    "features": state["features"],
+                }
+            )
+    print(
+        f"Historical training landmarks: {len(train_history)} rows · "
+        f"event rate {np.mean([r['label'] for r in train_history]) if train_history else 0:.3f} · "
+        f"anchors {len(TRAIN_ANCHORS)} · excluded {dict(train_excluded)}"
+    )
     print(
         f"Cohort: {len(rows)} adults with 2-year prior activity · "
         f"event rate {np.mean([r['label'] for r in rows]):.3f} · "
@@ -295,7 +366,17 @@ def build_cohort(raw_dir: Path) -> tuple[pd.DataFrame, Dict[str, Any], Dict[str,
     )
     if len(rows) < 50:
         raise RuntimeError("Not enough eligible patients to train the model")
-    return tables, {"rows": rows, "states": states, "obs_canon": obs_canon}, {"excluded": dict(excluded_counts)}
+    return (
+        tables,
+        {
+            "rows": rows,
+            "states": states,
+            "obs_canon": obs_canon,
+            "train_history": train_history,
+            "train_excluded": dict(train_excluded),
+        },
+        {"excluded": dict(excluded_counts)},
+    )
 
 
 def _trend_payload(series: Dict[str, List[Dict[str, Any]]]) -> List[Dict[str, Any]]:
@@ -541,7 +622,7 @@ def _cohort_summary_row(row: Dict[str, Any]) -> Dict[str, Any]:
 def run(
     raw_dir: Path,
     out_dir: Path,
-    split_date: str = "2019-01-01",
+    split_date: str = "2018-01-02",
     use_llm: bool = False,
 ) -> Dict[str, Any]:
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -552,10 +633,26 @@ def run(
         old.unlink()
 
     tables, bundle, diagnostics = build_cohort(raw_dir)
-    rows: List[Dict[str, Any]] = bundle["rows"]
-    model_out = train_and_explain(rows, split_date=split_date)
+    split_ts = pd.Timestamp(split_date, tz="UTC")
+    all_rows = bundle["rows"]
+    rows: List[Dict[str, Any]] = [r for r in all_rows if r["snapshot"] >= split_ts]
+    diagnostics = dict(diagnostics)
+    diagnostics["excluded"] = dict(diagnostics.get("excluded", {}))
+    diagnostics["excluded"]["snapshot_before_test_period"] = len(all_rows) - len(rows)
+    bundle["rows"] = rows
+    print(
+        f"Final cohort after temporal eligibility: {len(rows)} patients · "
+        f"event rate {np.mean([r['label'] for r in rows]):.3f} · "
+        f"snapshot window {_iso_date(min(r['snapshot'] for r in rows))} -> {_iso_date(max(r['snapshot'] for r in rows))}"
+    )
+    model_out = train_and_explain(
+        rows,
+        train_history=bundle.get("train_history"),
+        split_date=split_date,
+    )
     model_summary = model_out["summary"]
-    base_rate = model_summary["training_event_rate_all"]
+    base_rate = round(float(np.mean([r["label"] for r in rows])), 4)
+    tier_cuts = model_summary["tier_cuts"]
 
     cohort_rows = []
     for row in rows:
@@ -581,7 +678,7 @@ def run(
             "Medium": tier_counts.get("Medium", 0),
             "Low": tier_counts.get("Low", 0),
         },
-        "tier_cuts": TIER_CUTS,
+        "tier_cuts": tier_cuts,
         "mean_risk": round(float(np.mean([r["risk_probability"] for r in rows])), 4),
         "event_rate": round(float(base_rate), 4),
         "snapshot_min": _iso_date(min(snapshots)),
@@ -596,8 +693,14 @@ def run(
         "snapshot_definition": (
             "Per-patient prospective landmark: 365 days before the last recorded event "
             "(encounter, observation, condition, or medication). Features use records at or "
-            "before the snapshot; the label uses emergency/inpatient encounters strictly after it."
+            "before the snapshot; the label uses an emergency encounter or non-elective acute "
+            "inpatient admission strictly after it. Planned surveillance, rehabilitation, "
+            "gynecology/surgical, and neoplasm-related admissions are excluded."
         ),
+        "validation_train_rows": model_summary["temporal_validation"]["train_n"],
+        "validation_train_events": model_summary["temporal_validation"]["train_events"],
+        "validation_test_rows": model_summary["temporal_validation"]["n"],
+        "validation_test_events": model_summary["temporal_validation"]["events"],
     }
     cohort_payload = {"meta": cohort_meta, "patients": cohort_rows}
     with open(out_dir / "cohort.json", "w", encoding="utf-8") as f:
@@ -611,13 +714,16 @@ def run(
             "tier_counts": cohort_meta["tier_counts"],
             "snapshot_min": cohort_meta["snapshot_min"],
             "snapshot_max": cohort_meta["snapshot_max"],
-            "tier_cuts": TIER_CUTS,
+            "tier_cuts": tier_cuts,
         },
         "leakage_guard": {
             "feature_cutoff": "All features, care gaps, trends, and brief facts use rows with timestamp <= snapshot.",
-            "outcome_window": "Label uses encounters with START strictly > snapshot and <= snapshot + 365 days.",
-            "temporal_split": f"Temporal holdout: train snapshots < {split_date}, test snapshots >= {split_date}.",
-            "final_model": "Refit on all eligible snapshots after validation; no patient-level label is used as a feature.",
+            "outcome_window": "Emergency encounter or non-elective acute inpatient admission with START strictly > snapshot and <= snapshot + 365 days; planned inpatients excluded.",
+            "temporal_split": (
+                f"Purged temporal: annual historical landmarks 2013-01-01 through 2017-01-01 with outcome windows "
+                f"ending <= 2018-01-01; test snapshots >= {split_date}. No outcome-window overlap."
+            ),
+            "final_model": "Final dashboard model refit on historical training landmarks plus all current snapshots after validation; no label is a feature.",
             "missing_values": "Imputed with the training-fold mean inside the model pipeline; missingness is flagged in explanations.",
         },
     }
@@ -637,6 +743,32 @@ def run(
         rec.update(row["features"])
         audit_rows.append(rec)
     pd.DataFrame(audit_rows).to_csv(out_dir / "eval_cohort.csv", index=False)
+    train_audit = []
+    for row in bundle.get("train_history", []):
+        rec = {
+            "patient_id": row["patient_id"],
+            "snapshot_date": _iso_date(row["snapshot"]),
+            "label_unplanned_12m": row["label"],
+        }
+        rec.update(row["features"])
+        train_audit.append(rec)
+    pd.DataFrame(train_audit).to_csv(out_dir / "train_history.csv", index=False)
+    split_ts = pd.Timestamp(split_date, tz="UTC")
+    hold_audit = []
+    for row in rows:
+        if row["snapshot"] < split_ts:
+            continue
+        hold_audit.append(
+            {
+                "patient_id": row["patient_id"],
+                "snapshot_date": _iso_date(row["snapshot"]),
+                "label_unplanned_12m": row["label"],
+                "temporal_test_probability": row.get("temporal_test_probability"),
+                "final_risk_probability": row["risk_probability"],
+                "final_risk_tier": row["risk_tier"],
+            }
+        )
+    pd.DataFrame(hold_audit).to_csv(out_dir / "temporal_holdout.csv", index=False)
     with open(out_dir / "feature_meta.json", "w", encoding="utf-8") as f:
         json.dump(FEATURE_META, f, ensure_ascii=False, indent=2)
 
@@ -651,7 +783,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Build CareGap Radar data and model")
     parser.add_argument("--raw-dir", default="data/raw/csv")
     parser.add_argument("--out-dir", default="data/processed")
-    parser.add_argument("--split-date", default="2019-01-01")
+    parser.add_argument("--split-date", default="2018-01-02")
     parser.add_argument(
         "--use-llm",
         action="store_true",

@@ -5,15 +5,15 @@
   --card-warm: #f5f1e8;
   --ink: #1f1b16;
   --ink-soft: #4e463d;
-  --muted: #7b7266;
-  --faint: #9a9184;
+  --muted: #665e54;
+  --faint: #70675c;
   --line: rgba(31, 27, 22, 0.1);
   --line-soft: rgba(31, 27, 22, 0.07);
   --forest: #12110f;
   --forest-2: #1a1815;
   --forest-3: #262421;
   --forest-ink: #efe9de;
-  --forest-muted: #aaa398;
+  --forest-muted: #bfb8ac;
   --accent: #1f5c47;
   --accent-soft: #e2ebe4;
   --gold: #1f5c47;
@@ -667,23 +667,23 @@ input:focus-visible,
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 3px;
-  margin-left: 3px;
-  vertical-align: 1px;
+  gap: 5px;
+  margin-inline-start: 6px;
+  vertical-align: middle;
 }
 
 .cite-chip {
   display: inline-grid;
   place-items: center;
-  min-width: 19px;
-  height: 18px;
-  padding: 0 4px;
+  min-width: 28px;
+  min-height: 28px;
+  padding: 0 6px;
   color: #2c5946;
   background: #e4eee5;
   border: 1px solid rgba(31, 83, 63, 0.13);
   border-radius: 5px;
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
   line-height: 1;
   vertical-align: middle;
@@ -961,7 +961,7 @@ input:focus-visible,
 
 .brief-block:first-child {
   grid-column: 1 / -1;
-  padding-bottom: 5px;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--line-soft);
 }
 
@@ -969,15 +969,16 @@ input:focus-visible,
   display: flex;
   align-items: center;
   margin: 0 0 8px;
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 500;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
   letter-spacing: 0;
 }
 
 .brief-block p {
-  margin: 0 0 8px;
+  margin: 0 0 12px;
   color: var(--ink-soft);
+  text-wrap: pretty;
   font-family: var(--serif);
   font-size: 16px;
   line-height: 1.5;
@@ -1505,6 +1506,12 @@ input:focus-visible,
   scrollbar-width: thin;
 }
 
+.item-row,
+.tl-content,
+.evidence-card {
+  overflow-wrap: anywhere;
+}
+
 .item-row {
   display: flex;
   align-items: flex-start;
@@ -1693,13 +1700,12 @@ input:focus-visible,
 }
 
 .tl-sub {
+  display: block;
   margin-top: 2px;
-  overflow: hidden;
   color: var(--muted);
   font-size: 11px;
   line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .timeline-more {
@@ -2016,6 +2022,20 @@ input:focus-visible,
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
+}
+
+.model-grid .card:has(> .metric-grid) {
+  container-type: inline-size;
+}
+
+@container (max-width: 470px) {
+  .metric-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.model-grid .metric-grid {
+  margin-bottom: 16px;
 }
 
 .metric-card {
@@ -2473,6 +2493,10 @@ input:focus-visible,
 }
 
 /* ---------- Evidence drawer ---------- */
+body:has(.evidence-drawer.open) {
+  overflow: hidden;
+}
+
 .drawer-scrim {
   position: fixed;
   inset: 0;
@@ -2489,6 +2513,7 @@ input:focus-visible,
   flex-direction: column;
   width: min(440px, 94vw);
   height: 100vh;
+  height: 100dvh;
   background: var(--card);
   border-left: 1px solid var(--line);
   box-shadow: -12px 0 32px -24px rgba(18, 17, 15, 0.42);
@@ -2743,7 +2768,26 @@ input:focus-visible,
   }
 }
 
+@media (pointer: coarse), (max-width: 560px) {
+  .cite-chip,
+  #drawer-close {
+    min-width: 44px;
+    min-height: 44px;
+    font-size: 12px;
+  }
+}
+
 @media (max-width: 560px) {
+  .metric-card {
+    padding: 12px;
+  }
+  .metric-card .metric-label,
+  .metric-card small {
+    font-size: 12px;
+  }
+  .brief-foot {
+    font-size: 12px;
+  }
   .topbar {
     gap: 8px;
   }

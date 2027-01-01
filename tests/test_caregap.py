@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 
 from pipeline.data_io import load_tables
-from pipeline.domain import TIER_CUTS, tier_for_probability
+from pipeline.domain import TIER_CUTS, is_unplanned_acute_encounter, tier_for_probability
 from pipeline.features import extract_patient_snapshot, prepare_canonical_observations
 from pipeline.fhir_ingest import convert_fhir
 
@@ -238,6 +238,19 @@ class TemporalLeakageTests(unittest.TestCase):
         self.assertEqual(tier_for_probability(TIER_CUTS["low_max"]), "Medium")
         self.assertEqual(tier_for_probability(TIER_CUTS["low_max"] - 0.001), "Low")
 
+    def test_planned_inpatients_are_not_acute_outcomes(self):
+        self.assertTrue(is_unplanned_acute_encounter("emergency", "Emergency visit", ""))
+        self.assertTrue(is_unplanned_acute_encounter("inpatient", "Inpatient stay", "Pneumonia"))
+        self.assertTrue(is_unplanned_acute_encounter("inpatient", "Encounter for problem", ""))
+        self.assertFalse(is_unplanned_acute_encounter("inpatient", "Screening surveillance", ""))
+        self.assertFalse(is_unplanned_acute_encounter("inpatient", "Gynecology service", ""))
+        self.assertFalse(
+            is_unplanned_acute_encounter(
+                "inpatient", "Encounter for problem", "Malignant neoplasm of breast"
+            )
+        )
+        self.assertFalse(is_unplanned_acute_encounter("ambulatory", "Office visit", ""))
+
 
 class ProcessedArtifactTests(unittest.TestCase):
     @classmethod
@@ -246,6 +259,7 @@ class ProcessedArtifactTests(unittest.TestCase):
         if not cls.cohort_path.exists():
             raise unittest.SkipTest("Run pipeline.build_dataset before artifact tests")
         cls.cohort = json.loads(cls.cohort_path.read_text())
+        cls.metrics = json.loads((ROOT / "data" / "processed" / "metrics.json").read_text())
         cls.first = cls.cohort["patients"][0]
         cls.patient = json.loads(
             (ROOT / "data" / "processed" / "patients" / f"{cls.first['id']}.json").read_text()
@@ -273,12 +287,22 @@ class ProcessedArtifactTests(unittest.TestCase):
 
     def test_risk_payload_is_consistent(self):
         risk = self.patient["risk"]
-        self.assertEqual(risk["tier"], tier_for_probability(risk["probability"]))
+        cuts = self.metrics.get("tier_cuts") or self.cohort["meta"].get("tier_cuts")
+        self.assertEqual(risk["tier"], tier_for_probability(risk["probability"], cuts))
         self.assertIn(risk["tier"], {"High", "Medium", "Low"})
         evidence = self.patient["evidence"]
         for factor in risk["top_drivers"] + risk["protective_factors"]:
             for key in factor["evidence_keys"]:
                 self.assertIn(key, evidence)
+
+    def test_temporal_validation_has_no_window_overlap_and_lab_features(self):
+        tv = self.metrics["temporal_validation"]
+        self.assertLess(tv["train_window_end_max"], tv["test_snapshot_min"])
+        self.assertLessEqual(tv["train_snapshot_max"], "2017-01-01")
+        self.assertIn("planned", self.metrics["target_definition"].lower())
+        feature_keys = {f["key"] for f in self.metrics["features"]}
+        self.assertTrue({"egfr_low", "ldl_high", "clinical_red_flag_count"}.issubset(feature_keys))
+        self.assertGreater(tv["high_threshold"]["ppv"], 0.40)
 
 
 class FhirIngestionTests(unittest.TestCase):

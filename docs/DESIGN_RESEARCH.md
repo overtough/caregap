@@ -16,7 +16,7 @@ This pass was run against the existing CareGap Radar direction in `DESIGN.md`, w
 
 - A clear cover with product thesis and one strong figure.
 - Big metric cards instead of text-heavy validation sections.
-- A single data-rich validation visual: the 20-bin predicted-risk histogram with 12% and 30% thresholds.
+- A single data-rich validation visual: the 20-bin predicted-risk histogram with current tier thresholds.
 - Readable cropped product evidence on the clinician-path slides rather than tiny full-page captures.
 - Consistent footer and section rhythm.
 
@@ -25,7 +25,7 @@ Kept deliberately different from generic Canva healthcare decks: warm paper / in
 ### Dashboard
 
 - **Command palette (`⌘K`)** — quick patient, view, and action navigation; search-first workflow with keyboard support.
-- **Risk distribution histogram** — actual predicted probabilities across all 827 patients, split by tier thresholds instead of only a single summary bar.
+- **Risk distribution histogram** — actual predicted probabilities across all 742 current patients, split by tier thresholds instead of only a single summary bar.
 - **Restrained CountUp + ring draw** on patient change — motion communicates a state change and respects `prefers-reduced-motion`.
 - **Modular cohort cards** with a clear hierarchy: KPI strip → tier/gap summaries → distribution → priority queue.
 

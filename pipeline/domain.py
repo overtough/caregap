@@ -99,6 +99,23 @@ CHRONIC_MED_CLASSES = {
 EMERGENCY_CLASSES = {"emergency", "inpatient", "urgentcare"}
 ACUTE_UNPLANNED_CLASSES = {"emergency", "inpatient"}
 
+PLANNED_ADMISSION_DESCRIPTION = re.compile(
+    r"(?i)screening|surveillance|gynecology|rehabilitation|detoxification|"
+    r"surgical department|non-urgent|elective|scheduled|therapy|check.?up|"
+    r"follow.?up|wellness"
+)
+PLANNED_ADMISSION_REASON = re.compile(
+    r"(?i)neoplasm|malignant|cancer|screening|gynecology|rehabilitation|"
+    r"detox|chronic pain|migraine"
+)
+ACUTE_ADMISSION_REASON = re.compile(
+    r"(?i)heart failure|pneumonia|injury|rupture|fracture|myocardial|stroke|"
+    r"sepsis|infection|appendicitis|cholecystitis|pancreatitis|hemorrhage|"
+    r"embolism|infarction|exacerbation|asthma|copd|renal failure|kidney injury|"
+    r"dehydration|syncope|chest pain|dyspnea|arrhythmia|fibrillation|"
+    r"hypertensive crisis|ketoacidosis|hypoglycemia"
+)
+
 TIER_CUTS = {"low_max": 0.12, "high_min": 0.30}
 
 # Recency windows used before a lab/vital may enter the model feature vector.
@@ -124,12 +141,44 @@ def medication_classes(description: str | None) -> Set[str]:
     return {key for key, pattern in MED_PATTERNS.items() if pattern.search(desc)}
 
 
-def tier_for_probability(probability: float) -> str:
-    if probability >= TIER_CUTS["high_min"]:
+def tier_for_probability(probability: float, cuts: Dict[str, float] | None = None) -> str:
+    rules = cuts or TIER_CUTS
+    if probability >= rules["high_min"]:
         return "High"
-    if probability >= TIER_CUTS["low_max"]:
+    if probability >= rules["low_max"]:
         return "Medium"
     return "Low"
+
+
+def is_unplanned_acute_encounter(
+    encounter_class: str | None,
+    description: str | None,
+    reason: str | None,
+) -> bool:
+    """Identify an emergency visit or a non-elective acute inpatient admission.
+
+    Inpatient encounters in Synthea include planned surveillance/screening,
+    rehabilitation, gynecology/surgical admissions, and neoplasm-related
+    admissions. Those carry planned keywords or a non-acute reason and are not
+    counted as the acute outcome. An inpatient "problem" encounter without a
+    recorded reason is treated as an acute admission unless its description is
+    explicitly planned.
+    """
+
+    cls = str(encounter_class or "").lower()
+    if cls == "emergency":
+        return True
+    if cls != "inpatient":
+        return False
+    desc = str(description or "")
+    reason_text = str(reason or "")
+    if PLANNED_ADMISSION_DESCRIPTION.search(desc):
+        return False
+    if reason_text and PLANNED_ADMISSION_REASON.search(reason_text):
+        return False
+    if not reason_text:
+        return True
+    return bool(ACUTE_ADMISSION_REASON.search(reason_text))
 
 
 def condition_display_label(description: str | None) -> str:

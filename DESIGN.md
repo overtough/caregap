@@ -50,7 +50,7 @@ Rules: one neutral warm ramp; accents and semantic risk colors are the only chro
 
 - **Risk ring** — semantic arc over a hairline track; tier text and threshold explanation beside it.
 - **Command palette** — topbar trigger plus `⌘K`; searches patients, views, and actions with keyboard navigation. Overlay uses the same card surface, hairline and type roles.
-- **Risk distribution histogram** — 20-bin predicted-probability histogram with 12% and 30% threshold lines and semantic tier colors.
+- **Risk distribution histogram** — 20-bin predicted-probability histogram with current tier threshold lines (12% and 23.5% at this build) and semantic tier colors.
 - **30-second brief** — serif clinical prose on calm paper, section labels sentence case, citation chips inline.
 - **Driver bars** — single semantic fill (not gradients); positive/negative values with quiet evidence links.
 - **Gap cards** — warm surface, hairline border, severity dot in the meta line, no colored side bar.
