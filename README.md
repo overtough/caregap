@@ -289,6 +289,13 @@ with a sufficiently large cohort (the demo bundle is one patient and is intentio
 
 The layout was verified in Chromium at 1440×1000 and 390×844 (mobile) with no console or page errors.
 
+## Pitch deck
+
+- [PowerPoint deck](docs/CareGap_Radar_Pitch_Deck.pptx)
+- [PDF export](docs/CareGap_Radar_Pitch_Deck.pdf)
+
+The 9-slide deck covers the clinical problem, product walkthrough, temporal architecture, validation metrics, explainability and LLM boundary, clinician path, data contract/stretch goals, and limitations/next proof.
+
 ## Design workflow: unslop + impeccable
 
 The interface was redesigned with two workflows: **unslop** by Damir Sokolovsky (CC BY 4.0, https://github.com/heydamir/unslop) and the **impeccable** design skill. The direction and tokens are recorded in `DESIGN.md`, `PRODUCT.md`, and `.impeccable/design.json`.
@@ -344,6 +351,8 @@ The interface was redesigned with two workflows: **unslop** by Damir Sokolovsky 
 │   └── fhir_csv/                   Generated sample output
 ├── docs/
 │   ├── ABSTRACT.md                 Abstract-phase write-up in the requested five sections
+│   ├── CareGap_Radar_Pitch_Deck.pptx  9-slide submission deck
+│   ├── CareGap_Radar_Pitch_Deck.pdf   Deck PDF export
 │   └── screenshots/
 ├── data/
 │   ├── raw/csv/                    Synthea sample extract (download in setup)
