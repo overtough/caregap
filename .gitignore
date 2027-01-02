@@ -8,5 +8,6 @@ __pycache__/
 node_modules/
 data/raw/
 data/synthea_sample_data_csv_apr2020.zip
-data/processed/
+data/tasks.json
+data/audit.jsonl
 examples/fhir_csv/

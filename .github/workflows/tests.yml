@@ -1,0 +1,25 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  unittest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Download Synthea sample and build artifacts
+        run: |
+          mkdir -p data/raw
+          curl -fsSL -o data/synthea.zip https://synthetichealth.github.io/synthea-sample-data/downloads/synthea_sample_data_csv_apr2020.zip
+          unzip -q data/synthea.zip -d data/raw
+          python -m pipeline.build_dataset --raw-dir data/raw/csv --out-dir data/processed
+      - name: Run test suite
+        run: python -m unittest discover -s tests -v

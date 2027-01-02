@@ -304,6 +304,40 @@ class ProcessedArtifactTests(unittest.TestCase):
         self.assertTrue({"egfr_low", "ldl_high", "clinical_red_flag_count"}.issubset(feature_keys))
         self.assertGreater(tv["high_threshold"]["ppv"], 0.40)
 
+    def test_model_selection_comparison_and_patient_disjoint_blocks(self):
+        m = self.metrics
+        self.assertIn(
+            m["model_selected"],
+            {"logistic_l2", "random_forest", "extra_trees", "hist_gradient_boosting"},
+        )
+        self.assertTrue((ROOT / "data" / "processed" / m["model_artifact"]).exists())
+        names = {row["model"] for row in m["model_comparison"]}
+        self.assertEqual(
+            names,
+            {"logistic_l2", "random_forest", "extra_trees", "hist_gradient_boosting"},
+        )
+        selected = [row for row in m["model_comparison"] if row["selected"]]
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0]["model"], m["model_selected"])
+        for row in m["model_comparison"]:
+            for key in ("oof_roc_auc", "oof_pr_auc", "test_roc_auc", "test_pr_auc", "test_brier"):
+                self.assertTrue(0.0 <= row[key] <= 1.0)
+        pd_block = m["patient_disjoint"]
+        self.assertGreater(pd_block["selected"]["n"], 0)
+        self.assertEqual(pd_block["selected_model"], m["model_selected"])
+        for key in ("roc_auc", "pr_auc", "brier"):
+            self.assertTrue(0.0 <= pd_block["selected"][key] <= 1.0)
+            self.assertTrue(0.0 <= pd_block["logistic_l2"][key] <= 1.0)
+
+    def test_shap_contributions_sum_to_predicted_probability(self):
+        risk = self.patient["risk"]
+        self.assertIn("base_value", risk)
+        total = risk["base_value"] + sum(f["contribution"] for f in risk["factors"])
+        self.assertAlmostEqual(total, risk["probability"], places=3)
+        self.assertEqual(len(risk["factors"]), self.metrics["feature_count"])
+        if self.metrics["model_selected"] != "logistic_l2":
+            self.assertIn("TreeSHAP", self.metrics["attribution"])
+
 
 class FhirIngestionTests(unittest.TestCase):
     def test_sample_bundle_converts_to_canonical_tables(self):
@@ -322,6 +356,190 @@ class FhirIngestionTests(unittest.TestCase):
             obs_desc = set(tables["observations"]["DESCRIPTION"])
             self.assertIn("Systolic Blood Pressure", obs_desc)
             self.assertIn("Hemoglobin A1c/Hemoglobin.total in Blood", obs_desc)
+
+
+class ProcessedArtifactGuard(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if not (ROOT / "data" / "processed" / "metrics.json").exists():
+            raise unittest.SkipTest("Run pipeline.build_dataset before live scoring tests")
+
+
+class LiveScoringTests(ProcessedArtifactGuard):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.cohort = json.loads((ROOT / "data" / "processed" / "cohort.json").read_text())
+        cls.patient = json.loads(
+            (ROOT / "data" / "processed" / "patients" / f"{cls.cohort['patients'][0]['id']}.json").read_text()
+        )
+
+    def test_simulator_reproduces_stored_patient_risk(self):
+        from pipeline.live_score import raw_inputs_from_patient, simulate
+
+        raw = raw_inputs_from_patient(self.patient["risk"])
+        self.assertEqual(len(raw), 8)
+        result = simulate(raw)
+        stored = self.patient["risk"]
+        self.assertAlmostEqual(result["risk"]["probability"], stored["probability"], places=5)
+        self.assertEqual(result["risk"]["tier"], stored["tier"])
+        stored_by = {f["feature"]: f["contribution"] for f in stored["factors"]}
+        for factor in result["risk"]["factors"]:
+            # Metrics persist coefficients/means to 4-5 decimals, so parity is within 1e-3.
+            self.assertAlmostEqual(factor["contribution"], stored_by[factor["feature"]], places=3)
+
+    def test_simulator_clamps_and_rejects_bad_inputs(self):
+        from pipeline.live_score import simulate
+
+        result = simulate({"log_enc_730": 99999, "active_condition_count": -3})
+        self.assertEqual(result["inputs"]["log_enc_730"], 400)
+        self.assertEqual(result["inputs"]["active_condition_count"], 0)
+        self.assertTrue(0 < result["risk"]["probability"] < 1)
+        with self.assertRaises(ValueError):
+            simulate({"log_enc_730": "not-a-number"})
+        with self.assertRaises(ValueError):
+            simulate(None)
+
+    def test_fhir_bundle_scores_with_locked_model(self):
+        from pipeline.live_score import score_bundle
+
+        bundle = json.loads((ROOT / "examples" / "fhir_bundle_sample.json").read_text())
+        out = score_bundle(bundle)
+        self.assertEqual(out["tables"]["patients"], 1)
+        self.assertEqual(len(out["patients"]), 1)
+        entry = out["patients"][0]
+        self.assertEqual(entry["patient"]["name"], "Meera Rao")
+        self.assertGreater(entry["risk"]["probability"], 0)
+        self.assertLess(entry["risk"]["probability"], 1)
+        self.assertEqual(len(entry["risk"]["factors"]), 8)
+        self.assertIn(entry["risk"]["tier"], {"Low", "Medium", "High"})
+        self.assertEqual(entry["snapshot_date"], "2024-03-11")
+        self.assertTrue(entry["care_gaps"])
+
+    def test_fhir_rejects_non_bundle(self):
+        from pipeline.live_score import score_bundle
+
+        with self.assertRaises(ValueError):
+            score_bundle({"resourceType": "Patient"})
+        with self.assertRaises(ValueError):
+            score_bundle({"resourceType": "Bundle", "entry": []})
+
+
+class TaskStoreTests(unittest.TestCase):
+    def setUp(self):
+        from pipeline.tasks import TaskStore
+
+        self.tmp = tempfile.TemporaryDirectory()
+        self.store = TaskStore(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_task_create_update_and_audit(self):
+        task = self.store.create({"title": "Outreach call", "patient_id": "p-1", "priority": "high"})
+        self.assertEqual(task["status"], "open")
+        self.assertEqual(len(self.store.list()), 1)
+        updated = self.store.update(task["id"], {"status": "in_progress", "assignee": "Maya Patel, RN"})
+        self.assertEqual(updated["status"], "in_progress")
+        self.assertEqual(updated["assignee"], "Maya Patel, RN")
+        self.assertIsNone(self.store.update("missing", {"status": "done"}))
+        with self.assertRaises(ValueError):
+            self.store.update(task["id"], {"status": "bogus"})
+        with self.assertRaises(ValueError):
+            self.store.create({"title": ""})
+        self.store.audit("task.created", "Dr. Chen", {"task_id": task["id"]})
+        events = self.store.recent_audit(5)
+        self.assertEqual(events[0]["action"], "task.created")
+        self.assertEqual(events[0]["actor"], "Dr. Chen")
+
+
+class ApiTests(ProcessedArtifactGuard):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        import app as app_module
+        from pipeline.tasks import TaskStore
+
+        cls.module = app_module
+        cls.TaskStore = TaskStore
+        cls.cohort = json.loads((ROOT / "data" / "processed" / "cohort.json").read_text())
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.original_store = self.module.TASKS
+        self.original_seed = dict(self.module._SEED_STATE)
+        self.module.TASKS = self.TaskStore(self.tmp.name)
+        self.module._SEED_STATE["checked"] = True
+        self.client = self.module.app.test_client()
+
+    def tearDown(self):
+        self.module.TASKS = self.original_store
+        self.module._SEED_STATE.update(self.original_seed)
+        self.tmp.cleanup()
+
+    def test_simulator_endpoints(self):
+        r = self.client.get("/api/simulator")
+        self.assertEqual(r.status_code, 200)
+        body = r.get_json()
+        self.assertEqual(len(body["inputs"]), 8)
+        self.assertTrue(body["presets"])
+        r = self.client.post("/api/simulate", json={"inputs": {"log_enc_730": 10, "egfr_low": 1}})
+        self.assertEqual(r.status_code, 200)
+        self.assertTrue(0 < r.get_json()["risk"]["probability"] < 1)
+        r = self.client.post("/api/simulate", json={"inputs": "bad"})
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post("/api/simulate", json={})
+        self.assertEqual(r.status_code, 400)
+
+    def test_fhir_endpoints(self):
+        r = self.client.get("/api/fhir/sample")
+        self.assertEqual(r.status_code, 200)
+        sample = r.get_json()
+        self.assertEqual(sample["resourceType"], "Bundle")
+        r = self.client.post("/api/fhir/score", json={"bundle": sample}, headers={"X-CareGap-Actor": "Dr. Chen"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(len(r.get_json()["patients"]), 1)
+        r = self.client.post("/api/fhir/score", json={"bundle": {"resourceType": "Patient"}})
+        self.assertEqual(r.status_code, 400)
+
+    def test_task_lifecycle_and_audit(self):
+        patient = self.cohort["patients"][0]
+        r = self.client.post(
+            "/api/tasks",
+            json={"title": "Call patient about HbA1c", "patient_id": patient["id"], "priority": "high"},
+            headers={"X-CareGap-Actor": "Dr. Chen"},
+        )
+        self.assertEqual(r.status_code, 201)
+        task = r.get_json()
+        self.assertEqual(task["patient_name"], patient["name"])
+        self.assertEqual(task["status"], "open")
+        r = self.client.get("/api/tasks")
+        self.assertEqual(r.status_code, 200)
+        self.assertIn(task["id"], [item["id"] for item in r.get_json()["tasks"]])
+        r = self.client.patch(
+            f"/api/tasks/{task['id']}",
+            json={"status": "in_progress", "assignee": "Maya Patel, RN"},
+            headers={"X-CareGap-Actor": "Maya Patel, RN"},
+        )
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.get_json()["status"], "in_progress")
+        r = self.client.patch("/api/tasks/doesnotexist", json={"status": "done"})
+        self.assertEqual(r.status_code, 404)
+        r = self.client.patch(f"/api/tasks/{task['id']}", json={"status": "bogus"})
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post("/api/tasks", json={"title": "x", "patient_id": "unknown-id"})
+        self.assertEqual(r.status_code, 400)
+        r = self.client.get("/api/audit")
+        actions = [event["action"] for event in r.get_json()["events"]]
+        self.assertIn("task.created", actions)
+        self.assertIn("task.updated", actions)
+
+    def test_task_queue_seeds_from_cohort(self):
+        self.module._SEED_STATE["checked"] = False
+        r = self.client.get("/api/tasks")
+        self.assertEqual(r.status_code, 200)
+        self.assertGreaterEqual(len(r.get_json()["tasks"]), 1)
+        self.assertTrue(all(task["title"].startswith("Outreach:") for task in r.get_json()["tasks"]))
 
 
 if __name__ == "__main__":

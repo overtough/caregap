@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#12110f" />
     <title>CareGap Radar — Pre-visit risk triage</title>
-    <link rel="stylesheet" href="/static/styles.css?v=20270101c" />
+    <link rel="stylesheet" href="/static/styles.css?v=20270102c" />
   </head>
   <body>
     <div id="app">
@@ -50,6 +50,9 @@
           <nav class="view-tabs" aria-label="Views">
             <button type="button" class="view-tab" data-view="patient">Patient</button>
             <button type="button" class="view-tab" data-view="cohort">Cohort</button>
+            <button type="button" class="view-tab" data-view="simulator">Simulator</button>
+            <button type="button" class="view-tab" data-view="fhir">FHIR intake</button>
+            <button type="button" class="view-tab" data-view="tasks">Tasks</button>
             <button type="button" class="view-tab" data-view="model">Model &amp; validation</button>
           </nav>
           <button type="button" class="command-trigger" id="command-trigger" aria-label="Open command palette">
@@ -87,6 +90,6 @@
       <div class="command-results" id="command-results"></div>
       <div class="command-foot"><span>↑↓ navigate</span><span>↵ open</span><span>esc close</span></div>
     </section>
-    <script src="/static/app.js?v=20270101c" defer></script>
+    <script src="/static/app.js?v=20270102c" defer></script>
   </body>
 </html>

@@ -24,9 +24,21 @@
     evidenceOrderMap: new Map(),
     drawerKeys: [],
     drawerLimit: 30,
+    sim: { spec: null, inputs: null, baseline: null, baselineResult: null, baselineLabel: "", result: null, timer: null },
+    fhir: { result: null, error: null, loading: false, filename: "" },
+    tasks: {
+      data: null,
+      audit: [],
+      filter: "all",
+      actor: localStorage.getItem("cg-actor") || "Dr. Chen",
+      error: null,
+    },
   };
 
   const TIER_COLOR = { High: "#ad3a37", Medium: "#b27a22", Low: "#2d6a50" };
+  const DEFAULT_TEAM = ["Dr. Chen", "Maya Patel, RN", "Jordan Lee, Care Manager"];
+  const TASK_STATUS_LABEL = { open: "Open", in_progress: "In progress", done: "Done" };
+  const PRIORITY_LABEL = { high: "High priority", medium: "Medium", low: "Low" };
   const CATEGORY_LABEL = {
     monitoring: "Monitoring",
     therapy: "Therapy",
@@ -56,6 +68,11 @@
     const pct = Math.round(value * 100);
     if (pct < 1) return "<1%";
     return `${pct}%`;
+  }
+
+  function fmtContribution(value) {
+    const pp = (Number(value) || 0) * 100;
+    return `${pp >= 0 ? "+" : ""}${pp.toFixed(1)}`;
   }
 
   function fmtRiskNumber(prob) {
@@ -131,9 +148,19 @@
     return String(text || "").replace("(disorder)", "").replace("(finding)", "").trim();
   }
 
-  async function fetchJSON(url) {
-    const response = await fetch(url, { headers: { Accept: "application/json" } });
-    if (!response.ok) throw new Error(`Request failed: ${response.status} ${url}`);
+  async function fetchJSON(url, options) {
+    const headers = { Accept: "application/json", ...(options?.headers || {}) };
+    const response = await fetch(url, { ...options, headers });
+    if (!response.ok) {
+      let detail = "";
+      try {
+        const body = await response.json();
+        detail = body?.error || "";
+      } catch {
+        /* non-JSON error body */
+      }
+      throw new Error(detail || `Request failed: ${response.status} ${url}`);
+    }
     return response.json();
   }
 
@@ -276,6 +303,27 @@
       scrollToTop();
       return;
     }
+    if (raw === "simulator") {
+      state.currentView = "simulator";
+      updateNav("simulator");
+      renderSimulator();
+      scrollToTop();
+      return;
+    }
+    if (raw === "fhir") {
+      state.currentView = "fhir";
+      updateNav("fhir");
+      renderFhir();
+      scrollToTop();
+      return;
+    }
+    if (raw === "tasks") {
+      state.currentView = "tasks";
+      updateNav("tasks");
+      renderTasks();
+      scrollToTop();
+      return;
+    }
     if (raw === "model") {
       state.currentView = "model";
       updateNav("model");
@@ -361,6 +409,9 @@
     const views = [
       { view: "patient", title: "Patient inspector", sub: "Open the selected patient's 30-second brief" },
       { view: "cohort", title: "Cohort overview", sub: "Risk distribution, common gaps, high-risk queue" },
+      { view: "simulator", title: "Risk simulator", sub: "What-if the 12-month risk model with live contributions" },
+      { view: "fhir", title: "FHIR intake", sub: "Score a FHIR R4 Bundle locally" },
+      { view: "tasks", title: "Outreach tasks", sub: "Assign and track flagged care gaps" },
       { view: "model", title: "Model & validation", sub: "Temporal validation, weights, leakage guards" },
     ];
     for (const v of views) {
@@ -668,11 +719,10 @@
     );
     const renderDriver = (item, type = "driver") => {
       const width = Math.max(2, Math.min(100, (Math.abs(item.contribution) / maxContribution) * 100));
-      const sign = item.contribution >= 0 ? "+" : "";
       return `
         <div class="driver ${type === "protective" ? "protective" : ""}">
           <div class="driver-label">${esc(item.narrative || item.label)}</div>
-          <div class="driver-value">${sign}${Number(item.contribution).toFixed(2)}</div>
+          <div class="driver-value">${fmtContribution(item.contribution)} pp</div>
           <div class="driver-bar"><i style="width:${width.toFixed(1)}%"></i></div>
           <div class="driver-cite">${citeChips(item.evidence_keys, 2)}</div>
         </div>`;
@@ -694,7 +744,10 @@
               </div>
               <p class="gap-detail">${esc(gap.detail)}</p>
               <p class="gap-action">${esc(gap.action)}</p>
-              <div class="gap-cite">${citeChips(gap.evidence_keys, 2)}</div>
+              <div class="gap-foot">
+                <div class="gap-cite">${citeChips(gap.evidence_keys, 2)}</div>
+                <button type="button" class="text-btn" data-gap-task="${esc(gap.id)}" data-gap-title="${esc(gap.title)}" data-gap-severity="${esc(gap.severity)}">Create task</button>
+              </div>
             </div>`
           )
           .join("")
@@ -705,14 +758,14 @@
           <div class="card-head">
             <div>
               <h2 class="card-title" id="risk-title">Why this score</h2>
-              <p class="card-desc">Exact logistic contributions from the model that produced the tier</p>
+              <p class="card-desc">Exact additive feature contributions (TreeSHAP) to the predicted probability</p>
             </div>
             <span class="pill ${slugTier(risk.tier)}">${esc(risk.tier)} risk</span>
           </div>
           <div class="subhead">Positive drivers <span>raise predicted risk</span></div>
           <div class="driver-list">${driverHtml}</div>
           ${protectiveHtml}
-          <p class="explain-note">Values are log-odds contributions after mean imputation and standardization. Positive bars raise risk; protective bars lower it. Missing lab values are never silently treated as normal.</p>
+          <p class="explain-note">Values are probability-point contributions (TreeSHAP): base risk + Σ feature contributions = the predicted probability exactly. Positive bars raise risk; protective bars lower it. Missing lab values are never silently treated as normal.</p>
         </section>
         <section class="card card-pad gaps-card" aria-labelledby="gaps-title">
           <div class="card-head">
@@ -1232,8 +1285,8 @@
     const m = state.metrics;
     const tv = m.temporal_validation || {};
     const cv = m.cv_metrics || {};
-    const features = [...(m.features || [])].sort((a, b) => Math.abs(b.coefficient) - Math.abs(a.coefficient));
-    const maxCoef = Math.max(1e-9, ...features.map((f) => Math.abs(f.coefficient)));
+    const features = [...(m.features || [])].sort((a, b) => Math.abs(b.importance || 0) - Math.abs(a.importance || 0));
+    const maxCoef = Math.max(1e-9, ...features.map((f) => Math.abs(f.importance || 0)));
     const fmtBin = (bin) => String(bin).replace(/\d+\.\d+/g, (match) => Number(match).toFixed(2));
     const calRows = (tv.calibration_quintiles || [])
       .map(
@@ -1244,12 +1297,31 @@
       .map(([key, text]) => `<li><b>${esc(key.replace(/_/g, " "))}.</b> ${esc(text)}</li>`)
       .join("");
     const threshold = tv.high_threshold || {};
+    const oof = (m.threshold_analysis && m.threshold_analysis.oof) || [];
+    const opRows = oof
+      .map((row) => {
+        const selected = Math.abs(Number(row.threshold) - Number(threshold.threshold || 0)) < 1e-9;
+        return `<tr${selected ? ' class="selected-row"' : ""}><td class="num">${pctCut(row.threshold)}${selected ? " · High tier" : ""}</td><td class="num">${(row.flag_rate * 100).toFixed(1)}%</td><td class="num">${(row.sensitivity * 100).toFixed(1)}%</td><td class="num">${(row.specificity * 100).toFixed(1)}%</td><td class="num">${(row.ppv * 100).toFixed(1)}%</td></tr>`;
+      })
+      .join("");
+    const comparison = m.model_comparison || [];
+    const comparisonRows = comparison
+      .map(
+        (row) => `<tr${row.selected ? ' class="selected-row"' : ""}><td>${esc(row.model)}${row.selected ? " · selected" : ""}</td><td class="num">${Number(row.oof_roc_auc).toFixed(3)}</td><td class="num">${Number(row.oof_pr_auc).toFixed(3)}</td><td class="num">${Number(row.test_roc_auc).toFixed(3)}</td><td class="num">${Number(row.test_pr_auc).toFixed(3)}</td><td class="num">${Number(row.test_brier).toFixed(3)}</td></tr>`
+      )
+      .join("");
+    const pd = m.patient_disjoint || {};
+    const pdSel = pd.selected;
+    const pdLin = pd.logistic_l2;
+    const pdHtml = pdSel
+      ? `<p class="explain-note">Patient-disjoint check (${esc(pd.grouping)}): <b>${esc(pd.selected_model)}</b> AUC ${Number(pdSel.roc_auc).toFixed(3)} · PR-AUC ${Number(pdSel.pr_auc).toFixed(3)} · Brier ${Number(pdSel.brier).toFixed(3)}; L2 logistic AUC ${Number(pdLin.roc_auc).toFixed(3)} · PR-AUC ${Number(pdLin.pr_auc).toFixed(3)} · Brier ${Number(pdLin.brier).toFixed(3)} (${pdSel.n} future snapshots, ${pdSel.events} events).</p>`
+      : "";
     $("#view-root").innerHTML = `
       <div class="patient-view">
         <div class="page-head">
           <div>
             <h1>Model &amp; validation</h1>
-            <p>An L2-regularized logistic model on ${m.feature_count} pre-snapshot features including utilization, active condition burden, eGFR, LDL and abnormal lab/vital flags. No patient labels are used as inputs; all features are locked at the snapshot and the outcome window is strictly prospective.</p>
+            <p>${esc(m.type || "Risk model")} on ${m.feature_count} pre-snapshot features including utilization, active condition burden, eGFR, LDL and abnormal lab/vital flags. The model family is selected on patient-grouped training OOF only; no patient labels are used as inputs, all features are locked at the snapshot, and the outcome window is strictly prospective.</p>
           </div>
         </div>
         <div class="metric-grid">
@@ -1266,7 +1338,7 @@
                   <h2 class="card-title">Temporal validation</h2>
                   <p class="card-desc">Historical training landmarks ${esc(tv.train_snapshot_min || "2013-01-01")} → ${esc(tv.train_snapshot_max || "2017-01-01")} (${tv.train_n} rows · ${tv.train_events} events; outcome windows end ${esc(tv.train_window_end_max || "")}). Test snapshots ${esc(tv.test_snapshot_min || "")} → ${esc(tv.test_snapshot_max || "")} (${tv.n} rows · ${tv.events} events). No outcome-window overlap.</p>
                 </div>
-                <span class="meta-text">C = ${esc(tv.cv_selected_C)}</span>
+                <span class="meta-text">Model: ${esc(m.model_selected || "logistic_l2")}${m.model_selected === "logistic_l2" ? ` · C = ${esc(tv.cv_selected_C)}` : ""}</span>
               </div>
               <div class="metric-grid">
                 <div class="metric-card"><div class="metric-label">Sensitivity</div><strong>${Math.round((threshold.sensitivity || 0) * 100)}%</strong><small>${threshold.tp || 0} of ${(threshold.tp || 0) + (threshold.fn || 0)} events caught</small></div>
@@ -1280,6 +1352,25 @@
               </table>
               <p class="explain-note">High-tier threshold ${pctCut(threshold.threshold || 0.3)} flags ${((threshold.flag_rate || 0) * 100).toFixed(1)}% of test snapshots (${threshold.flagged || 0} of ${tv.n}); chosen on training OOF for PPV ≥ ${Math.round((tv.threshold_selection?.target_ppv || 0.4) * 100)}% and sensitivity ≥ ${Math.round((tv.threshold_selection?.min_sensitivity || 0.25) * 100)}%. Top-decile case capture: ${Math.round((tv.top_decile_case_capture || 0) * 100)}%.</p>
             </section>
+            ${
+              comparisonRows
+                ? `<section class="card card-pad">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Model comparison &amp; patient-disjoint check</h2>
+                  <p class="card-desc">Model family selected by patient-grouped OOF on historical training landmarks only; temporal test and patient-disjoint results are reported untouched.</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="mini-table">
+                  <thead><tr><th>Model</th><th>OOF AUC</th><th>OOF PR-AUC</th><th>Test AUC</th><th>Test PR-AUC</th><th>Test Brier</th></tr></thead>
+                  <tbody>${comparisonRows}</tbody>
+                </table>
+              </div>
+              ${pdHtml}
+            </section>`
+                : ""
+            }
             <section class="card card-pad">
               <div class="card-head">
                 <div>
@@ -1288,13 +1379,31 @@
               </div>
               <ul class="guard-list">${guards}</ul>
             </section>
+            ${
+              opRows
+                ? `<section class="card card-pad">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">Operating points</h2>
+                  <p class="card-desc">Patient-grouped OOF on historical training landmarks; the High-tier cutoff is chosen here, then frozen for the temporal test.</p>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="mini-table">
+                  <thead><tr><th>Flag threshold</th><th>Flagged</th><th>Sensitivity</th><th>Specificity</th><th>PPV</th></tr></thead>
+                  <tbody>${opRows}</tbody>
+                </table>
+              </div>
+            </section>`
+                : ""
+            }
           </div>
           <div class="stack">
             <section class="card card-pad">
               <div class="card-head">
                 <div>
-                  <h2 class="card-title">Final model weights</h2>
-                  <p class="card-desc">Standardized coefficients from the model refit on all ${m.training_rows_all} aligned snapshots</p>
+                  <h2 class="card-title">Feature contribution strength</h2>
+                  <p class="card-desc">Mean absolute tree contribution in probability points across the ${(m.cohort && m.cohort.n_patients) || 742} current snapshots · final refit on ${m.training_rows_all} rows</p>
                 </div>
               </div>
               <div class="feature-bars">
@@ -1303,13 +1412,13 @@
                     (f) => `
                     <div class="feature-bar">
                       <span class="feature-name">${esc(f.label)}</span>
-                      <span class="feature-coef">${f.coefficient >= 0 ? "+" : ""}${Number(f.coefficient).toFixed(3)}</span>
-                      <span class="feature-track"><i style="width:${Math.max(2, (Math.abs(f.coefficient) / maxCoef) * 100)}%"></i></span>
+                      <span class="feature-coef">${((f.importance || 0) * 100).toFixed(1)} pp</span>
+                      <span class="feature-track"><i style="width:${Math.max(2, (Math.abs(f.importance || 0) / maxCoef) * 100)}%"></i></span>
                     </div>`
                   )
                   .join("")}
               </div>
-              <p class="explain-note">Every retained coefficient is positive and clinically directional: utilization, procedure intensity, ambulatory use, active condition burden, eGFR <60, LDL ≥130, and abnormal lab/vital flags all increase predicted risk. Count features use log(1+x) to limit outlier dominance.</p>
+              <p class="explain-note">${esc(m.attribution || "Exact additive per-feature attributions.")} ${m.model_selected === "logistic_l2" ? "Every retained coefficient is positive and clinically directional; count features use log(1+x) to limit outlier dominance." : "The selected ensemble was benchmarked against a linear model (table on the left). Utilization features dominate; laboratory flags add smaller independent signal. Count features use log(1+x)."}</p>
             </section>
             <section class="card card-pad">
               <div class="card-head">
@@ -1318,9 +1427,10 @@
                 </div>
               </div>
               <ul class="limitation-list">
-                <li><b>Synthetic cohort.</b> Synthea reproduces care patterns approximately; coefficients and event rates are not clinical truth.</li>
+                <li><b>Synthetic cohort.</b> Synthea reproduces care patterns approximately; model behavior and event rates are not clinical truth.</li>
                 <li><b>Retrospective landmark choice.</b> The snapshot is 365 days before the last recorded event, so it guarantees a full follow-up window but is not a deployed real-time cutoff.</li>
                 <li><b>No causal claims.</b> A feature contribution explains model output, not the effect of an intervention.</li>
+                <li><b>Attribution scope.</b> TreeSHAP contributions are exact for the deployed ensemble (base + contributions = predicted probability), but they still describe model behavior, not causation.</li>
                 <li><b>Missingness is informative.</b> Missing labs are mean-imputed for the model; the care-gap layer separately flags absent or overdue measurements.</li>
                 <li><b>LLM boundary.</b> The structured composer and optional LLM use the same citation contract; invalid or uncited claims are dropped before display.</li>
               </ul>
@@ -1337,11 +1447,582 @@
             <div class="pipe-step"><em>1</em><b>Temporal ingest</b><span>Clean encounters, conditions, medications, procedures, observations; normalize timestamps to UTC; align per patient.</span></div>
             <div class="pipe-step"><em>2</em><b>Locked snapshot</b><span>Choose a landmark; discard every row after it from features, trends, gaps, and brief evidence.</span></div>
             <div class="pipe-step"><em>3</em><b>Features &amp; gaps</b><span>Log-scaled utilization, burden features, and deterministic care-gap rules with source-row citations.</span></div>
-            <div class="pipe-step"><em>4</em><b>Risk + attribution</b><span>L2 logistic model, absolute probability tiers, exact per-feature log-odds contributions.</span></div>
+            <div class="pipe-step"><em>4</em><b>Risk + attribution</b><span>Model family selected on training OOF (linear vs tree ensembles), absolute probability tiers, exact additive TreeSHAP per-feature contributions.</span></div>
             <div class="pipe-step"><em>5</em><b>Grounded brief</b><span>Structured composer or optional LLM; every claim must map to a valid evidence key or it is dropped.</span></div>
           </div>
         </section>
       </div>`;
+  }
+
+  // ---------- Actions ----------
+  // ---------- Risk simulator ----------
+  async function ensureSimConfig() {
+    if (state.sim.spec) return;
+    const spec = await fetchJSON("/api/simulator");
+    state.sim.spec = spec;
+    state.sim.inputs = { ...spec.defaults };
+    state.sim.baseline = { ...spec.defaults };
+    state.sim.baselineResult = null;
+    state.sim.baselineLabel = "cohort defaults";
+  }
+
+  async function renderSimulator() {
+    try {
+      await ensureSimConfig();
+    } catch (error) {
+      if (state.currentView === "simulator") {
+        $("#view-root").innerHTML = `<div class="card card-pad"><h2 class="card-title">Simulator unavailable</h2><p class="card-desc">${esc(error.message)}</p></div>`;
+      }
+      return;
+    }
+    if (state.currentView !== "simulator") return;
+    if (!state.sim.inputs) state.sim.inputs = { ...state.sim.spec.defaults };
+    renderSimulatorShell();
+    await runSimulation();
+  }
+
+  function renderSimulatorShell() {
+    const spec = state.sim.spec;
+    const inputs = state.sim.inputs || spec.defaults;
+    const rows = spec.inputs
+      .map((item) => {
+        const value = Number(inputs[item.key] ?? item.default);
+        const sliderMax = Math.max(Number(item.slider_max ?? item.max), value);
+        return `
+          <div class="sim-row">
+            <div class="sim-row-head">
+              <label for="sim-range-${esc(item.key)}">${esc(item.label)}</label>
+              <span class="sim-number-wrap">
+                <input class="sim-number" type="number" inputmode="numeric" data-sim-number="${esc(item.key)}" min="${item.min}" max="${item.max}" step="${item.step}" value="${value}" aria-label="${esc(item.label)} value" />
+                <span class="sim-unit">${esc(item.unit || "")}</span>
+              </span>
+            </div>
+            <input class="sim-range" type="range" id="sim-range-${esc(item.key)}" data-sim-range="${esc(item.key)}" min="${item.min}" max="${sliderMax}" step="${item.step}" value="${value}" />
+            <div class="sim-range-ends"><span>${item.min}</span><span>${sliderMax}</span></div>
+          </div>`;
+      })
+      .join("");
+    const presets = (spec.presets || [])
+      .map((preset) => `<button type="button" class="filter-chip" data-sim-preset="${esc(preset.key)}">${esc(preset.label)}</button>`)
+      .join("");
+    $("#view-root").innerHTML = `
+      <div class="patient-view">
+        <div class="page-head">
+          <div>
+            <h1>Risk simulator</h1>
+            <p>What-if view of the locked 12-month risk model. Move the pre-snapshot inputs and watch the exact additive feature contributions move with them. This is a model response, not a causal treatment effect.</p>
+          </div>
+          <span class="meta-text">Baseline: ${esc(state.sim.baselineLabel || "cohort defaults")}</span>
+        </div>
+        <div class="sim-grid">
+          <section class="card card-pad" aria-labelledby="sim-inputs-title">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title" id="sim-inputs-title">Pre-snapshot inputs</h2>
+                <p class="card-desc">Raw counts and flags. The model applies the same log(1+x) and standardization used in training.</p>
+              </div>
+            </div>
+            <div class="sim-presets"><span class="meta-text">Presets</span>${presets}</div>
+            <div class="sim-rows">${rows}</div>
+            <div class="sim-actions">
+              <button type="button" class="text-btn" data-action="sim-load-patient">Load selected patient as baseline</button>
+              <button type="button" class="text-btn" data-action="sim-reset-defaults">Reset inputs to cohort defaults</button>
+            </div>
+          </section>
+          <div id="sim-result" class="stack" aria-live="polite"></div>
+        </div>
+      </div>`;
+    renderSimResult();
+  }
+
+  function scheduleSimulate() {
+    if (state.sim.timer) clearTimeout(state.sim.timer);
+    state.sim.timer = setTimeout(() => {
+      state.sim.timer = null;
+      runSimulation();
+    }, 140);
+  }
+
+  async function runSimulation() {
+    if (!state.sim.spec || state.currentView !== "simulator") return;
+    const token = (state.sim.token = (state.sim.token || 0) + 1);
+    const inputs = { ...state.sim.inputs };
+    try {
+      const result = await fetchJSON("/api/simulate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ inputs }),
+      });
+      if (token !== state.sim.token || state.currentView !== "simulator") return;
+      state.sim.result = result;
+      if (state.sim.baseline && !state.sim.baselineResult) {
+        const base = await fetchJSON("/api/simulate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ inputs: state.sim.baseline }),
+        });
+        state.sim.baselineResult = base.risk;
+      }
+      if (token !== state.sim.token || state.currentView !== "simulator") return;
+      renderSimResult();
+    } catch (error) {
+      const holder = $("#sim-result");
+      if (holder) holder.innerHTML = `<div class="card card-pad"><h2 class="card-title">Could not score inputs</h2><p class="card-desc">${esc(error.message)}</p></div>`;
+    }
+  }
+
+  function renderSimResult() {
+    const holder = $("#sim-result");
+    if (!holder) return;
+    const result = state.sim.result;
+    if (!result) {
+      holder.innerHTML = `<section class="card card-pad"><div class="card-head"><div><h2 class="card-title">Predicted 12-month risk</h2><p class="card-desc">Adjust any input to score the model.</p></div></div><div class="sim-prob subtle">—</div></section>`;
+      return;
+    }
+    const risk = result.risk;
+    const baseline = state.sim.baselineResult;
+    const delta = baseline ? risk.probability - baseline.probability : null;
+    const cuts = result.tier_cuts || {};
+    const maxContribution = Math.max(1e-9, ...risk.factors.map((f) => Math.abs(f.contribution)));
+    const factorRows = risk.factors
+      .map((f) => {
+        const width = Math.max(2, Math.min(100, (Math.abs(f.contribution) / maxContribution) * 100));
+        const positive = f.contribution > 0;
+        return `
+          <div class="driver${positive ? "" : " protective"}">
+            <div class="driver-label">${esc(f.label)}</div>
+            <div class="driver-value">${fmtContribution(f.contribution)} pp</div>
+            <div class="driver-bar"><i style="width:${width.toFixed(1)}%"></i></div>
+          </div>`;
+      })
+      .join("");
+    const deltaLine =
+      delta === null
+        ? "No baseline loaded"
+        : `${delta >= 0 ? "+" : ""}${(delta * 100).toFixed(1)} pp vs baseline ${esc(state.sim.baselineLabel || "cohort defaults")} (${fmtPct(baseline.probability)})`;
+    holder.innerHTML = `
+      <section class="card card-pad" aria-labelledby="sim-result-title">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title" id="sim-result-title">Predicted 12-month risk</h2>
+            <p class="card-desc">Tier cuts: Low &lt; ${pctCut(cuts.low_max)} · High ≥ ${pctCut(cuts.high_min)}</p>
+          </div>
+          <span class="pill ${slugTier(risk.tier)}">${esc(risk.tier)} risk</span>
+        </div>
+        <div class="sim-score">
+          <div class="sim-prob">${(risk.probability * 100).toFixed(1)}%</div>
+          <div class="sim-delta">${deltaLine}</div>
+        </div>
+        <div class="section-rule"></div>
+        <div class="subhead">Exact additive contributions <span>base risk ${((risk.base_value ?? 0) * 100).toFixed(1)}% + Σ = ${((risk.probability ?? 0) * 100).toFixed(1)}%</span></div>
+        <div class="driver-list">${factorRows}</div>
+        <p class="explain-note">TreeSHAP values in probability points: base risk + Σ contributions equals the predicted probability exactly. Inputs are locked to a single snapshot; this explains model output, not the effect of an intervention.</p>
+      </section>`;
+  }
+
+  async function loadSimPatientBaseline() {
+    const id = state.selectedId || featuredPatientId();
+    try {
+      const patient =
+        state.patient && state.patient.patient.id === id
+          ? state.patient
+          : await fetchJSON(`/api/patients/${encodeURIComponent(id)}`);
+      const raw = {};
+      for (const factor of patient.risk.factors || []) {
+        if (Object.prototype.hasOwnProperty.call(state.sim.spec.defaults, factor.feature)) {
+          raw[factor.feature] = Math.round(Number(factor.raw_value ?? factor.value ?? 0));
+        }
+      }
+      state.sim.inputs = { ...state.sim.spec.defaults, ...raw };
+      state.sim.baseline = { ...state.sim.inputs };
+      state.sim.baselineResult = { probability: patient.risk.probability, tier: patient.risk.tier };
+      state.sim.baselineLabel = patient.patient.name;
+      state.sim.result = null;
+      if (state.currentView === "simulator") {
+        renderSimulatorShell();
+        await runSimulation();
+      }
+      showToast(`Loaded ${patient.patient.name} as baseline`);
+    } catch (error) {
+      showToast("Could not load patient baseline");
+    }
+  }
+
+  // ---------- FHIR R4 intake ----------
+  function renderFhir() {
+    $("#view-root").innerHTML = `
+      <div class="patient-view">
+        <div class="page-head">
+          <div>
+            <h1>FHIR intake</h1>
+            <p>Drop a HL7 FHIR R4 Bundle to normalize it locally, lock its snapshot at the latest recorded event, and score it with the same model and care-gap rules as the cohort. Files never leave this machine.</p>
+          </div>
+        </div>
+        <div class="sim-grid">
+          <section class="card card-pad">
+            <div class="card-head">
+              <div>
+                <h2 class="card-title">Bundle input</h2>
+                <p class="card-desc">R4 Bundle JSON with Patient, Encounter, Condition, Observation, MedicationRequest or Procedure resources.</p>
+              </div>
+              <span class="meta-text">3 MB limit</span>
+            </div>
+            <label class="fhir-drop" id="fhir-drop" for="fhir-file">
+              <input id="fhir-file" type="file" accept=".json,application/json" />
+              <span class="fhir-drop-title">Choose a FHIR R4 Bundle (.json)</span>
+              <span class="fhir-drop-sub">or drag and drop a file here</span>
+            </label>
+            <div class="sim-actions">
+              <button type="button" class="text-btn" data-action="fhir-sample">Score sample bundle</button>
+            </div>
+            <p class="explain-note">Conversion uses <code>pipeline.fhir_ingest</code>; features use the same locked-snapshot builder as training. Blood-pressure component panels are flattened to systolic and diastolic observations.</p>
+          </section>
+          <div id="fhir-result" class="stack" aria-live="polite"></div>
+        </div>
+      </div>`;
+    const fileInput = $("#fhir-file");
+    const drop = $("#fhir-drop");
+    fileInput.addEventListener("change", () => {
+      const file = fileInput.files?.[0];
+      if (file) submitFhirFile(file);
+    });
+    drop.addEventListener("dragover", (event) => {
+      event.preventDefault();
+      drop.classList.add("dragging");
+    });
+    drop.addEventListener("dragleave", () => drop.classList.remove("dragging"));
+    drop.addEventListener("drop", (event) => {
+      event.preventDefault();
+      drop.classList.remove("dragging");
+      const file = event.dataTransfer?.files?.[0];
+      if (file) submitFhirFile(file);
+    });
+    renderFhirResult();
+  }
+
+  async function scoreFhirBundle(bundle, label) {
+    state.fhir = { result: null, error: null, loading: true, filename: label };
+    renderFhirResult();
+    try {
+      const result = await fetchJSON("/api/fhir/score", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CareGap-Actor": state.tasks.actor },
+        body: JSON.stringify({ bundle }),
+      });
+      state.fhir = { result, error: null, loading: false, filename: label };
+    } catch (error) {
+      state.fhir = { result: null, error: error.message, loading: false, filename: label };
+    }
+    if (state.currentView === "fhir") renderFhirResult();
+  }
+
+  async function submitFhirFile(file) {
+    if (file.size > 2.8 * 1024 * 1024) {
+      state.fhir = { result: null, error: "File is larger than the 3 MB request limit", loading: false, filename: file.name };
+      renderFhirResult();
+      return;
+    }
+    try {
+      const text = await file.text();
+      let bundle;
+      try {
+        bundle = JSON.parse(text);
+      } catch {
+        throw new Error("File is not valid JSON");
+      }
+      await scoreFhirBundle(bundle, file.name);
+    } catch (error) {
+      state.fhir = { result: null, error: error.message, loading: false, filename: file.name };
+      if (state.currentView === "fhir") renderFhirResult();
+    }
+  }
+
+  async function scoreFhirSample() {
+    try {
+      const bundle = await fetchJSON("/api/fhir/sample");
+      await scoreFhirBundle(bundle, "examples/fhir_bundle_sample.json");
+    } catch (error) {
+      state.fhir = { result: null, error: error.message, loading: false, filename: "sample" };
+      renderFhirResult();
+    }
+  }
+
+  function renderFhirResult() {
+    const holder = $("#fhir-result");
+    if (!holder) return;
+    if (state.fhir.loading) {
+      holder.innerHTML = `<section class="card card-pad"><div class="card-head"><div><h2 class="card-title">Scoring ${esc(state.fhir.filename || "bundle")}</h2><p class="card-desc">Normalizing resources and locking the snapshot…</p></div></div></section>`;
+      return;
+    }
+    if (state.fhir.error) {
+      holder.innerHTML = `<section class="card card-pad"><div class="card-head"><div><h2 class="card-title">Could not score bundle</h2><p class="card-desc">${esc(state.fhir.error)}</p></div></div></section>`;
+      return;
+    }
+    const result = state.fhir.result;
+    if (!result) {
+      holder.innerHTML = `<section class="card card-pad"><div class="card-head"><div><h2 class="card-title">No bundle scored yet</h2><p class="card-desc">Pick a FHIR R4 Bundle or try the bundled sample to see live risk, drivers, and care gaps.</p></div></div></section>`;
+      return;
+    }
+    const tables = result.tables || {};
+    const tableLine = Object.entries(tables)
+      .map(([name, count]) => `${count} ${name}`)
+      .join(" · ");
+    holder.innerHTML = `
+      <section class="card card-pad">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">${esc(state.fhir.filename || "Bundle")}</h2>
+            <p class="card-desc">${result.patients.length} patient${result.patients.length === 1 ? "" : "s"} scored · ${esc(tableLine)}</p>
+          </div>
+          <span class="pill low">Scored locally</span>
+        </div>
+      </section>
+      ${result.patients
+        .map((entry) => {
+          const risk = entry.risk;
+          const gaps = entry.care_gaps || [];
+          const maxContribution = Math.max(1e-9, ...risk.factors.map((f) => Math.abs(f.contribution)));
+          const drivers = risk.factors
+            .map((f) => {
+              const width = Math.max(2, Math.min(100, (Math.abs(f.contribution) / maxContribution) * 100));
+              const positive = f.contribution > 0;
+              return `<div class="driver${positive ? "" : " protective"}"><div class="driver-label">${esc(f.label)}</div><div class="driver-value">${fmtContribution(f.contribution)} pp</div><div class="driver-bar"><i style="width:${width.toFixed(1)}%"></i></div></div>`;
+            })
+            .join("");
+          const gapHtml = gaps.length
+            ? gaps
+                .map(
+                  (gap) => `<div class="gap-card sev-${esc(gap.severity)}"><div class="gap-top"><div class="gap-title">${esc(gap.title)}</div><span class="gap-cat">${esc(SEVERITY_LABEL[gap.severity] || gap.severity)}</span></div><p class="gap-detail">${esc(gap.detail)}</p><p class="gap-action">${esc(gap.action)}</p></div>`
+                )
+                .join("")
+            : `<div class="empty-state">${CHECK_ICON}<span>No structured care gaps detected at this snapshot</span></div>`;
+          const ageText = entry.patient.age !== null && entry.patient.age !== undefined ? `${entry.patient.age} yrs · ` : "";
+          const addressText = entry.patient.address ? ` · ${esc(entry.patient.address)}` : "";
+          return `
+            <section class="card card-pad">
+              <div class="card-head">
+                <div>
+                  <h2 class="card-title">${esc(entry.patient.name)}</h2>
+                  <p class="card-desc">${ageText}${esc(entry.patient.sex || "Unknown")}${addressText} · snapshot ${esc(entry.snapshot_date)}</p>
+                </div>
+                <span class="pill ${slugTier(risk.tier)}">${esc(risk.tier)} risk</span>
+              </div>
+              <div class="sim-score">
+                <div class="sim-prob">${(risk.probability * 100).toFixed(1)}%</div>
+                <div class="sim-delta">12-month unplanned acute risk estimate · base risk ${((risk.base_value ?? 0) * 100).toFixed(1)}%</div>
+              </div>
+              <div class="section-rule"></div>
+              <div class="subhead">Risk drivers <span>exact additive probability contributions</span></div>
+              <div class="driver-list">${drivers}</div>
+              <div class="section-rule"></div>
+              <div class="subhead">Care gaps <span>${gaps.length} flagged</span></div>
+              <div class="gap-list">${gapHtml}</div>
+            </section>`;
+        })
+        .join("")}`;
+  }
+
+  // ---------- Outreach tasks + audit trail ----------
+  function teamList() {
+    return state.tasks.data?.team?.length ? state.tasks.data.team : DEFAULT_TEAM;
+  }
+
+  function auditDetail(event) {
+    const detail = event.detail || {};
+    if (event.action === "task.created") return detail.title || detail.task_id || "";
+    if (event.action === "task.updated") return `${detail.task_id || ""} · ${(detail.changes || []).join(", ")}`;
+    if (event.action === "fhir.scored") return `${detail.patients || 0} patient(s) scored from a FHIR bundle`;
+    return "";
+  }
+
+  async function renderTasks() {
+    $("#view-root").innerHTML = `
+      <div class="patient-view">
+        <div class="page-head">
+          <div>
+            <h1>Outreach tasks</h1>
+            <p>Close the loop on flagged care gaps: assign, triage, and track outreach before the next visit. Every change lands in the activity trail.</p>
+          </div>
+        </div>
+        <div id="tasks-root"><div class="card card-pad"><p class="card-desc">Loading tasks…</p></div></div>
+      </div>`;
+    await loadTasks();
+  }
+
+  async function loadTasks() {
+    try {
+      const [data, audit] = await Promise.all([fetchJSON("/api/tasks"), fetchJSON("/api/audit")]);
+      state.tasks.data = data;
+      state.tasks.audit = audit.events || [];
+      state.tasks.error = null;
+      const team = data.team || DEFAULT_TEAM;
+      if (!team.includes(state.tasks.actor)) state.tasks.actor = team[0];
+    } catch (error) {
+      state.tasks.error = error.message;
+    }
+    if (state.currentView === "tasks") renderTasksBody();
+  }
+
+  function renderTasksBody() {
+    const root = $("#tasks-root");
+    if (!root) return;
+    if (state.tasks.error) {
+      root.innerHTML = `<div class="card card-pad"><h2 class="card-title">Could not load tasks</h2><p class="card-desc">${esc(state.tasks.error)}</p></div>`;
+      return;
+    }
+    const data = state.tasks.data;
+    if (!data) return;
+    const tasks = data.tasks || [];
+    const assignees = data.assignees || ["Unassigned", ...DEFAULT_TEAM];
+    const team = data.team || DEFAULT_TEAM;
+    const counts = { all: tasks.length, open: 0, in_progress: 0, done: 0 };
+    for (const task of tasks) counts[task.status] = (counts[task.status] || 0) + 1;
+    const filter = state.tasks.filter;
+    const visible = filter === "all" ? tasks : tasks.filter((task) => task.status === filter);
+    const patientOptions = [...state.cohort.patients]
+      .sort((a, b) => b.risk_probability - a.risk_probability)
+      .map((p) => `<option value="${esc(p.id)}"${state.selectedId === p.id ? " selected" : ""}>${esc(p.name)} · ${esc(p.risk_tier)} · ${fmtRiskNumber(p.risk_probability)}</option>`)
+      .join("");
+    const filterChips = ["all", "open", "in_progress", "done"]
+      .map((key) => `<button type="button" class="filter-chip${filter === key ? " active" : ""}" data-task-filter="${key}">${key === "all" ? "All" : TASK_STATUS_LABEL[key]} <span class="chip-count">${counts[key] || 0}</span></button>`)
+      .join("");
+    const rows = visible.length
+      ? visible
+          .map((task) => {
+            const statusOptions = Object.entries(TASK_STATUS_LABEL)
+              .map(([value, label]) => `<option value="${value}"${task.status === value ? " selected" : ""}>${label}</option>`)
+              .join("");
+            const assigneeOptions = Array.from(new Set([...assignees, task.assignee || "Unassigned"]))
+              .map((name) => `<option value="${esc(name)}"${task.assignee === name ? " selected" : ""}>${esc(name)}</option>`)
+              .join("");
+            const patientLink = task.patient_id
+              ? `<button type="button" class="linkish" data-patient-id="${esc(task.patient_id)}">${esc(task.patient_name || "Patient")}</button>`
+              : "No patient linked";
+            const due = task.due_date ? `due ${fmtDate(task.due_date)}` : "no due date";
+            return `
+              <div class="task-row">
+                <div class="task-main">
+                  <div class="task-title">${esc(task.title)}</div>
+                  <div class="task-meta">${patientLink} · ${esc(due)} · created ${fmtDate(task.created_at)}</div>
+                </div>
+                <span class="pill ${esc(task.priority)}">${esc(PRIORITY_LABEL[task.priority] || task.priority)}</span>
+                <select class="field" data-task-status="${esc(task.id)}" aria-label="Task status">${statusOptions}</select>
+                <select class="field" data-task-assignee="${esc(task.id)}" aria-label="Task assignee">${assigneeOptions}</select>
+              </div>`;
+          })
+          .join("")
+      : `<div class="empty-state">No tasks in this view</div>`;
+    const actorOptions = team
+      .map((name) => `<option value="${esc(name)}"${state.tasks.actor === name ? " selected" : ""}>${esc(name)}</option>`)
+      .join("");
+    const auditRows = (state.tasks.audit || []).length
+      ? state.tasks.audit
+          .slice(0, 12)
+          .map((event) => `<li class="audit-row"><span class="audit-time">${esc(fmtDateTime(event.ts))}</span><span class="audit-actor">${esc(event.actor)}</span><span class="audit-action">${esc(event.action)}</span><span class="audit-detail">${esc(auditDetail(event))}</span></li>`)
+          .join("")
+      : `<li class="audit-row subtle">No recorded activity yet</li>`;
+    root.innerHTML = `
+      <div class="sim-grid">
+        <section class="card card-pad">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">New outreach task</h2>
+              <p class="card-desc">Tasks persist locally in <code>data/tasks.json</code>; writes are appended to the audit trail.</p>
+            </div>
+          </div>
+          <div class="task-form">
+            <label class="task-field wide"><span>Patient</span><select id="task-patient" class="field">${patientOptions}</select></label>
+            <label class="task-field wide"><span>Task</span><input id="task-title" class="field" type="text" maxlength="140" placeholder="e.g. Call patient about overdue HbA1c" autocomplete="off" /></label>
+            <label class="task-field"><span>Priority</span><select id="task-priority" class="field"><option value="high">High</option><option value="medium" selected>Medium</option><option value="low">Low</option></select></label>
+            <label class="task-field"><span>Assign to</span><select id="task-assignee" class="field">${assignees.map((name) => `<option value="${esc(name)}">${esc(name)}</option>`).join("")}</select></label>
+            <label class="task-field"><span>Due date</span><input id="task-due" class="field" type="date" /></label>
+            <label class="task-field"><span>Acting as</span><select id="task-actor" class="field">${actorOptions}</select></label>
+            <div class="task-form-actions"><button type="button" class="btn-primary" data-action="task-create">Create task</button></div>
+          </div>
+        </section>
+        <section class="card card-pad">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">Activity trail</h2>
+              <p class="card-desc">Recent scoring and task actions, newest first</p>
+            </div>
+            <span class="meta-text">${(state.tasks.audit || []).length} events</span>
+          </div>
+          <ul class="audit-list">${auditRows}</ul>
+        </section>
+      </div>
+      <section class="card card-pad" style="margin-top:16px">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Task queue</h2>
+            <p class="card-desc">${tasks.length} task${tasks.length === 1 ? "" : "s"} · update status and assignee inline</p>
+          </div>
+          <div class="filter-row" role="group" aria-label="Filter tasks">${filterChips}</div>
+        </div>
+        <div class="task-list">${rows}</div>
+      </section>`;
+  }
+
+  async function createTaskFromForm() {
+    const titleEl = $("#task-title");
+    const title = titleEl?.value.trim() || "";
+    if (!title) {
+      showToast("Add a task title");
+      titleEl?.focus();
+      return;
+    }
+    const payload = {
+      title,
+      patient_id: $("#task-patient")?.value || null,
+      priority: $("#task-priority")?.value || "medium",
+      assignee: $("#task-assignee")?.value || "Unassigned",
+      due_date: $("#task-due")?.value || null,
+    };
+    try {
+      await fetchJSON("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CareGap-Actor": state.tasks.actor },
+        body: JSON.stringify(payload),
+      });
+      showToast("Task created");
+      await loadTasks();
+    } catch (error) {
+      showToast(error.message || "Could not create task");
+    }
+  }
+
+  async function patchTask(id, patch) {
+    try {
+      await fetchJSON(`/api/tasks/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "X-CareGap-Actor": state.tasks.actor },
+        body: JSON.stringify(patch),
+      });
+      showToast("Task updated");
+    } catch (error) {
+      showToast(error.message || "Could not update task");
+    }
+    await loadTasks();
+  }
+
+  async function createTaskForGap(gapId, gapTitle, severity) {
+    if (!state.patient) return;
+    const priority = ["high", "medium", "low"].includes(severity) ? severity : "medium";
+    try {
+      await fetchJSON("/api/tasks", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CareGap-Actor": state.tasks.actor },
+        body: JSON.stringify({
+          title: `Outreach: ${gapTitle}`,
+          patient_id: state.selectedId,
+          gap_id: gapId,
+          priority,
+        }),
+      });
+      showToast("Outreach task created");
+    } catch (error) {
+      showToast(error.message || "Could not create task");
+    }
   }
 
   // ---------- Actions ----------
@@ -1419,6 +2100,30 @@
       return;
     }
 
+    const simPreset = event.target.closest("[data-sim-preset]");
+    if (simPreset && state.sim.spec) {
+      const preset = (state.sim.spec.presets || []).find((item) => item.key === simPreset.dataset.simPreset);
+      if (preset) {
+        state.sim.inputs = { ...state.sim.spec.defaults, ...preset.inputs };
+        renderSimulatorShell();
+        runSimulation();
+      }
+      return;
+    }
+
+    const gapTask = event.target.closest("[data-gap-task]");
+    if (gapTask) {
+      createTaskForGap(gapTask.dataset.gapTask, gapTask.dataset.gapTitle, gapTask.dataset.gapSeverity);
+      return;
+    }
+
+    const taskFilter = event.target.closest("[data-task-filter]");
+    if (taskFilter) {
+      state.tasks.filter = taskFilter.dataset.taskFilter;
+      renderTasksBody();
+      return;
+    }
+
     const patientRow = event.target.closest("[data-patient-id]");
     if (patientRow) {
       navigateToPatient(patientRow.dataset.patientId);
@@ -1445,6 +2150,14 @@
         state.drawerLimit = state.drawerKeys.length;
         renderDrawer();
       }
+      if (name === "sim-load-patient") loadSimPatientBaseline();
+      if (name === "sim-reset-defaults") {
+        state.sim.inputs = { ...state.sim.spec.defaults };
+        renderSimulatorShell();
+        runSimulation();
+      }
+      if (name === "fhir-sample") scoreFhirSample();
+      if (name === "task-create") createTaskFromForm();
       return;
     }
 
@@ -1470,6 +2183,56 @@
 
   // Static listeners
   document.addEventListener("click", handleClick);
+  document.addEventListener("input", (event) => {
+    const target = event.target;
+    if (!target?.dataset || !state.sim.spec) return;
+    const key = target.dataset.simRange || target.dataset.simNumber;
+    if (!key) return;
+    const spec = state.sim.spec.inputs.find((item) => item.key === key);
+    if (!spec) return;
+    const raw = Number(target.value);
+    if (!Number.isFinite(raw)) return;
+    const value = Math.max(spec.min, Math.min(spec.max, Math.round(raw)));
+    state.sim.inputs[key] = value;
+    const mirrorSelector = target.dataset.simRange ? `[data-sim-number="${key}"]` : `[data-sim-range="${key}"]`;
+    const mirror = document.querySelector(mirrorSelector);
+    if (mirror) {
+      if (mirror.type === "range" && value > Number(mirror.max)) mirror.max = value;
+      if (Number(mirror.value) !== value) mirror.value = value;
+    }
+    scheduleSimulate();
+  });
+  document.addEventListener("change", (event) => {
+    const target = event.target;
+    if (!target?.dataset) return;
+    if (target.dataset.simNumber && state.sim.inputs) {
+      target.value = state.sim.inputs[target.dataset.simNumber];
+      return;
+    }
+    if (target.dataset.taskStatus) {
+      patchTask(target.dataset.taskStatus, { status: target.value });
+      return;
+    }
+    if (target.dataset.taskAssignee) {
+      patchTask(target.dataset.taskAssignee, { assignee: target.value });
+      return;
+    }
+    if (target.id === "task-actor") {
+      state.tasks.actor = target.value;
+      try {
+        localStorage.setItem("cg-actor", target.value);
+      } catch {
+        /* storage unavailable */
+      }
+      showToast(`Acting as ${target.value}`);
+      return;
+    }
+    if (target.id === "task-patient") {
+      const titleEl = $("#task-title");
+      const patient = state.cohort.patients.find((p) => p.id === target.value);
+      if (titleEl && !titleEl.value.trim() && patient?.top_gap) titleEl.value = `Outreach: ${patient.top_gap}`;
+    }
+  });
   document.addEventListener("keydown", (event) => {
     if (state.drawerKeys.length) {
       if (event.key === "Escape") closeDrawer();

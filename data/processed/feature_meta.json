@@ -1,0 +1,52 @@
+[
+  {
+    "key": "active_condition_count",
+    "label": "Active conditions (all)",
+    "unit": "conditions",
+    "kind": "count"
+  },
+  {
+    "key": "log_enc_730",
+    "label": "Encounters, prior 24 months (log-scaled)",
+    "unit": "encounters",
+    "kind": "utilization",
+    "raw_key": "enc_730_count"
+  },
+  {
+    "key": "log_unplanned_730",
+    "label": "ED / inpatient encounters, prior 24 months (log-scaled)",
+    "unit": "encounters",
+    "kind": "utilization",
+    "raw_key": "unplanned_730_count"
+  },
+  {
+    "key": "log_proc_365",
+    "label": "Procedures, prior 12 months (log-scaled)",
+    "unit": "procedures",
+    "kind": "utilization",
+    "raw_key": "proc_365_count"
+  },
+  {
+    "key": "log_amb_365",
+    "label": "Ambulatory visits, prior 12 months (log-scaled)",
+    "unit": "visits",
+    "kind": "utilization",
+    "raw_key": "amb_365"
+  },
+  {
+    "key": "egfr_low",
+    "label": "eGFR <60",
+    "kind": "lab"
+  },
+  {
+    "key": "ldl_high",
+    "label": "LDL ≥130 mg/dL",
+    "kind": "lab"
+  },
+  {
+    "key": "clinical_red_flag_count",
+    "label": "Abnormal lab / vital flags",
+    "unit": "flags",
+    "kind": "count"
+  }
+]

@@ -19,6 +19,7 @@ from typing import Any, Dict, List
 
 import numpy as np
 import pandas as pd
+import joblib
 
 from .briefs import (
     build_grounded_brief,
@@ -432,8 +433,7 @@ def _patient_payload(
     risk_obj: Dict[str, Any] = {
         "probability": row["risk_probability"],
         "tier": row["risk_tier"],
-        "logit": row.get("logit"),
-        "intercept": row.get("intercept"),
+        "base_value": row.get("base_value"),
         "top_drivers": [],
         "protective_factors": [],
         "factors": [],
@@ -651,6 +651,8 @@ def run(
         split_date=split_date,
     )
     model_summary = model_out["summary"]
+    joblib.dump(model_out["final_model"], out_dir / "model.joblib")
+    print(f"Saved final model artifact: {out_dir / 'model.joblib'} ({model_summary['type']})")
     base_rate = round(float(np.mean([r["label"] for r in rows])), 4)
     tier_cuts = model_summary["tier_cuts"]
 

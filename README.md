@@ -19,12 +19,14 @@ CareGap Radar does the assembly work, then makes its reasoning inspectable.
 | Requirement from the brief | Implementation |
 |---|---|
 | Longitudinal data pipeline with zero leakage | `pipeline/data_io.py`, `pipeline/features.py`, strict per-patient snapshot cutoff; only rows with timestamp ≤ snapshot enter features, gaps, trends, and brief facts. Every patient JSON ships with an evidence registry pointing to source CSV rows. |
-| Interpretable risk engine | L2 logistic regression on 8 clinically directional pre-snapshot features including eGFR, LDL, and abnormal lab/vital flags. Exact per-feature log-odds contributions are computed for every patient; tier thresholds are absolute probabilities (Low <12%, Medium 12–<23.5%, High ≥23.5%) with the High cutoff selected for alert burden. |
+| Interpretable risk engine | Model family selected on patient-grouped training OOF only (L2 logistic regression vs random forest, extra trees, histogram gradient boosting). The deployed extra-trees ensemble uses 8 pre-snapshot features including eGFR, LDL, and abnormal lab/vital flags with **exact TreeSHAP probability contributions** per patient (base + Σ = predicted probability). Tier thresholds are absolute probabilities (Low <12%, Medium 12–<20.25%, High ≥20.25%) with the High cutoff selected for alert burden. The full comparison and a patient-disjoint check are stored in `metrics.json` and shown in the UI. |
 | Detected care gaps / red flags | Deterministic rules in `pipeline/features.py` cover diabetes monitoring and control, blood-pressure monitoring and control, therapy omissions, renal monitoring and eGFR, lipid therapy, inhaler therapy, follow-up continuity, polypharmacy, and rising/declining trends. |
-| Interactive clinician dashboard | Vanilla JS + SVG app in `static/` served by Flask (`app.py`). Patient roster, risk ring, 30-second brief, driver bars, gap cards, four-panel trend charts, active problems/medications, filterable encounter timeline, slide-over evidence drawer, cohort overview, and model card. |
+| Interactive clinician dashboard | Vanilla JS + SVG app in `static/` served by Flask (`app.py`) with six views. Patient roster, risk ring, 30-second brief, driver bars, gap cards, evidence-linked trend chart, active problems/medications, filterable encounter timeline, slide-over evidence drawer, cohort overview, and model card with operating points. |
 | 30-second pre-visit brief grounded in citations | `pipeline/briefs.py` composes a structured brief; every sentence carries evidence keys that resolve to exact observations, encounters, conditions, medications, or procedures in the patient's `evidence` map. The UI lets a clinician click any citation chip and inspect the source row. |
 | Stretch: LLM for tabular/structured data | All 742 bundled briefs are rewritten by `gpt-4o-mini` via `pipeline/llm_enrich.py`. Each grounded fact is rewritten one-for-one; strict validation rejects any added/dropped number, changed time window, flipped negation, or missing fact, with corrective retries and deterministic fallback. See [Grounded LLM rewrite](#5-stretch-goal--grounded-llm-rewrite-gpt-4o-mini). |
-| Stretch: direct FHIR R4 ingestion | `pipeline/fhir_ingest.py` converts HL7 FHIR R4 Bundles (`Patient`, `Encounter`, `Condition`, `Observation` including BP panels, `MedicationRequest/Statement`, `Procedure`) into Synthea-compatible CSV tables. A sample bundle and expected output are included. |
+| Stretch: direct FHIR R4 ingestion | `pipeline/fhir_ingest.py` converts HL7 FHIR R4 Bundles (`Patient`, `Encounter`, `Condition`, `Observation` including BP panels, `MedicationRequest/Statement`, `Procedure`) into Synthea-compatible CSV tables. The **FHIR intake** tab scores a Bundle live: drag or choose a `.json`, the server normalizes it, locks the snapshot at its latest event, and returns risk, drivers, and care gaps. A sample bundle and expected output are included. |
+| Stretch: interactive risk simulator | The **Simulator** tab scores any what-if combination of the 8 pre-snapshot inputs live (`POST /api/simulate`). Sliders plus keyboard number entry, 3 clinical presets, load-selected-patient baseline, `pp vs baseline` delta, and exact TreeSHAP contribution bars. Uses the same persisted model artifact (`model.joblib`) as the patient view and reproduces stored patient risk exactly. |
+| Workflow: outreach tasks + activity trail | Create a task from any gap card or from the **Tasks** tab; assign owner, priority, due date, and update status inline. Tasks persist in local `data/tasks.json` (`GET/POST /api/tasks`, `PATCH /api/tasks/<id>`); task and FHIR events append to `data/audit.jsonl` and render in the activity trail. |
 
 ## Quick start
 
@@ -43,7 +45,7 @@ pip install -r requirements.txt
 
 ### Data and artifacts
 
-This workspace already contains the Synthea sample extract (`data/raw/csv`) and built artifacts (`data/processed`). To reproduce from a fresh checkout:
+Built artifacts for the 742-snapshot cohort are committed under `data/processed/` — `metrics.json`, the persisted model (`model.joblib`), `cohort.json`, per-patient JSON with grounded briefs, and audit CSVs — so `python app.py` runs with **no rebuild step**. The raw Synthea extract (`data/raw/`) is not committed. To rebuild from scratch:
 
 ```bash
 mkdir -p data/raw
@@ -56,7 +58,11 @@ python -m pipeline.build_dataset \
   --out-dir data/processed
 ```
 
-The build takes roughly a minute and prints cohort exclusions, temporal-validation metrics, tier counts, and the most common care gaps.
+The build takes a few minutes (model-family selection across linear and tree candidates plus TreeSHAP attributions) and prints cohort exclusions, the model comparison table, temporal-validation metrics, tier counts, and the most common care gaps. It writes deterministic briefs; to restore the bundled `gpt-4o-mini` grounded rewrites, set `CAREGAP_LLM_ENV_FILE=.env` and run:
+
+```bash
+python -m pipeline.llm_enrich --data-dir data/processed --workers 6
+```
 
 #### Dataset links embedded in the brief PDF
 
@@ -74,7 +80,7 @@ python app.py
 # open http://127.0.0.1:8000
 ```
 
-The app is read-only and local. No PHI is involved: the input is the public Synthea synthetic patient sample.
+The app runs locally. No PHI is involved: the input is the public Synthea synthetic patient sample.
 
 ### Run tests
 
@@ -82,7 +88,7 @@ The app is read-only and local. No PHI is involved: the input is the public Synt
 python -m unittest discover -s tests -v
 ```
 
-The six tests cover temporal leakage, future-record exclusion, tier thresholds, brief citation resolvability, snapshot cutoff invariants on built artifacts, and FHIR R4 conversion.
+The 17 tests cover temporal leakage, future-record exclusion, tier thresholds, brief citation resolvability, snapshot cutoff invariants on built artifacts, FHIR R4 conversion, simulator parity with stored patient risk, input clamping, live FHIR bundle scoring, task-store validation, task seeding, and the simulator/FHIR/task API.
 
 ## How the problem maps to the system
 
@@ -102,7 +108,7 @@ The six tests cover temporal leakage, future-record exclusion, tier thresholds, 
   - every evidence item referenced by the brief.
 - **Outcome label.** An emergency encounter or a **non-elective acute inpatient admission** with `START` strictly after the snapshot and `<= snapshot + 365 days`. Planned surveillance, rehabilitation, gynecology/surgical admissions, and neoplasm-related inpatient admissions are excluded by encounter description/reason rules; urgent care is not counted.
 - **Cohort filters.** Age ≥18 at snapshot, alive at snapshot, and at least one encounter in the previous 730 days. From 1,171 Synthea patients this yields 827 adults with two-year prior activity; the final dashboard/validation cohort is **742 snapshots** from 2018-01-27 through 2019-04-29 after excluding 85 pre-2018 snapshots. Observed 12-month unplanned acute event rate: **14.15%**.
-- **Temporal validation.** Training uses **3,553 historical annual landmarks** from 2013-01-01 through 2017-01-01 (`502` events, 14.13%). The latest training outcome window ends **2018-01-01**. Test uses **742 future snapshots** from 2018-01-27 through 2019-04-29 (`105` events, 14.15%). No training outcome window overlaps the test period. `C` is selected by patient-grouped 5-fold CV inside historical training landmarks only; the final dashboard model is refit on 4,295 rows (historical landmarks + current snapshots).
+- **Temporal validation.** Training uses **3,553 historical annual landmarks** from 2013-01-01 through 2017-01-01 (`502` events, 14.13%). The latest training outcome window ends **2018-01-01**. Test uses **742 future snapshots** from 2018-01-27 through 2019-04-29 (`105` events, 14.15%). No training outcome window overlaps the test period. Model family and hyperparameters are selected on patient-grouped 5-fold OOF inside historical training landmarks only; the final dashboard model is refit on 4,295 rows (historical landmarks + current snapshots). A patient-disjoint check (no patient on both training and test sides) is also reported.
 
 The built artifacts include `data/processed/eval_cohort.csv` (742 current snapshots), `data/processed/train_history.csv` (3,553 purged training landmarks), and `data/processed/temporal_holdout.csv` (test probabilities) for audit.
 
@@ -110,50 +116,61 @@ The built artifacts include `data/processed/eval_cohort.csv` (742 current snapsh
 
 ![Model and validation](docs/screenshots/model.png)
 
-The model is deliberately small and transparent: an L2-regularized logistic regression with 8 features (all count features are `log(1 + x)` to limit outlier pull):
+The model family is chosen on patient-grouped out-of-fold predictions from historical training landmarks only — an L2-regularized logistic regression against three fixed-hyperparameter tree ensembles (random forest, extra trees, histogram gradient boosting). **Extra trees (500 trees, `min_samples_leaf=8`)** won on OOF ROC-AUC and is the deployed model, persisted at `data/processed/model.joblib`. All candidates use the same 8 pre-snapshot features (count features are `log(1 + x)` to limit outlier pull):
 
-| Feature | Final standardized coefficient | Clinical meaning |
+| Feature | Mean absolute TreeSHAP contribution | Clinical meaning |
 |---|---:|---|
-| Procedures, prior 12 months (log-scaled) | +0.279 | Procedure intensity adds burden signal. |
-| Encounters, prior 24 months (log-scaled) | +0.238 | Overall care intensity / disease burden proxy. |
-| Active conditions (all) | +0.048 | Total active problem-list burden. |
-| Unplanned acute encounters, prior 24 months (log-scaled) | +0.049 | Prior acute utilization after removing planned admissions. |
-| Ambulatory visits, prior 12 months (log-scaled) | +0.072 | Frequent planned contact can signal brittle chronic disease. |
-| eGFR <60 | +0.076 | Renal impairment is a direct lab risk flag in the model. |
-| LDL ≥130 mg/dL | +0.027 | Uncontrolled lipid burden is a direct lab feature. |
-| Abnormal lab / vital flags (eGFR<60 + LDL≥130 + BMI≥30) | +0.025 | Aggregate lab/vital abnormality count. |
+| Procedures, prior 12 months (log-scaled) | 2.1 pp | Procedure intensity adds burden signal. |
+| Encounters, prior 24 months (log-scaled) | 1.9 pp | Overall care intensity / disease burden proxy. |
+| Ambulatory visits, prior 12 months (log-scaled) | 1.1 pp | Frequent planned contact can signal brittle chronic disease. |
+| eGFR <60 | 0.8 pp | Renal impairment is a direct lab risk flag in the model. |
+| Active conditions (all) | 0.7 pp | Total active problem-list burden. |
+| Unplanned acute encounters, prior 24 months (log-scaled) | 0.7 pp | Prior acute utilization after removing planned admissions. |
+| Abnormal lab / vital flags (eGFR<60 + LDL≥130 + BMI≥30) | 0.5 pp | Aggregate lab/vital abnormality count. |
+| LDL ≥130 mg/dL | 0.2 pp | Uncontrolled lipid burden is a direct lab feature. |
 
-All eight retained coefficients are positive and clinically directional. Age, comorbidity count, medication burden, and worsening-trend count were tested but dropped after the purged refit produced non-directional or negligible coefficients; those signals remain in the care-gap layer. A coefficient is not a causal effect; it is the model's exact log-odds weight.
+Attributions are exact TreeSHAP values in probability space: **base risk + Σ feature contributions = predicted probability** (verified in the test suite). Age, comorbidity count, medication burden, worsening-trend count, and HbA1c/SBP control flags were tested in an offline ablation but did not improve held-out discrimination at this cohort size and are not model inputs; they remain in the care-gap and trend layers. Utilization signals dominate the model — an honest limitation discussed below.
+
+**Model comparison (family selected on training OOF only; temporal test reported untouched):**
+
+| Model | OOF AUC | OOF PR-AUC | Test AUC | Test PR-AUC | Test Brier |
+|---|---:|---:|---:|---:|---:|
+| L2 logistic regression | 0.6647 | 0.2997 | 0.6780 | 0.3441 | 0.1102 |
+| Random forest | 0.6745 | 0.4134 | 0.6848 | 0.3893 | 0.1059 |
+| **Extra trees (selected)** | **0.6749** | 0.4054 | **0.6866** | 0.3871 | 0.1078 |
+| Histogram gradient boosting | 0.6709 | 0.3983 | 0.6579 | 0.3719 | 0.1062 |
+
+**Patient-disjoint check** (`patient_id → sha256 mod 5`; no patient appears on both sides, 742 snapshots, 105 events): extra trees AUC 0.664 · PR-AUC 0.366 · Brier 0.109; L2 logistic AUC 0.669 · PR-AUC 0.331 · Brier 0.111. This is the honest floor: discrimination is materially lower than a random split would suggest, while the ensemble's ranking of the top risk decile (PR-AUC) remains better.
 
 **Performance (purged temporal holdout, 742 future snapshots):**
 
 | Metric | Value |
 |---|---:|
-| ROC-AUC | **0.678** |
-| PR-AUC | **0.344** (event prevalence 14.15%) |
-| Brier score | **0.110** |
-| Log loss | **0.372** |
-| High-tier threshold | **23.49%** (selected only on training OOF) |
-| Test snapshots flagged High | **71 / 742 (9.6%)** |
-| Sensitivity at High tier | **31.4%** |
-| Specificity at High tier | **94.0%** |
-| PPV at High tier | **46.5%** |
-| NPV at High tier | **89.3%** |
-| Top-decile case capture | **32.4%** |
-| 5-fold patient-grouped CV ROC-AUC | **0.665** (3,553 training landmarks) |
+| ROC-AUC | **0.687** |
+| PR-AUC | **0.387** (event prevalence 14.15%) |
+| Brier score | **0.108** |
+| Log loss | **0.367** |
+| High-tier threshold | **20.25%** (selected only on training OOF) |
+| Test snapshots flagged High | **72 / 742 (9.7%)** |
+| Sensitivity at High tier | **30.5%** |
+| Specificity at High tier | **93.7%** |
+| PPV at High tier | **44.4%** |
+| NPV at High tier | **89.1%** |
+| Top-decile case capture | **30.5%** |
+| 5-fold patient-grouped OOF ROC-AUC (selected model) | **0.675** (3,553 training landmarks; PR-AUC 0.405, Brier 0.107) |
 
 **Risk tiers.** Absolute predicted probability, not a rank percentile:
 
 - **Low:** `< 12%`
-- **Medium:** `12% – <23.5%`
-- **High:** `≥ 23.5%`
+- **Medium:** `12% – <20.25%`
+- **High:** `≥ 20.25%`
 
-Cohort mix: **72 High · 251 Medium · 419 Low**. Mean predicted risk in the cohort (14.08%) tracks the observed 12-month unplanned event rate (14.15%). The High-tier cutoff is selected on training OOF for PPV ≥40% and sensitivity ≥25%, then frozen for the test period; at test it flags only 9.6% of snapshots while raising PPV from 34.6% to 46.5% (alert burden controlled).
+Cohort mix: **83 High · 243 Medium · 416 Low**. Mean predicted risk in the cohort (14.04%) tracks the observed 12-month unplanned event rate (14.15%). The High-tier cutoff is selected on training OOF for PPV ≥40% and sensitivity ≥25%, then frozen for the test period; at test it flags only 9.7% of snapshots with 44.4% PPV (alert burden controlled).
 
 **Explainability.** For every patient and every feature:
 
 1. The raw value is shown in plain language (e.g. “23 ED or inpatient encounters in the prior 24 months”).
-2. The contribution is the exact linear term `coefficient × standardized value` from the final model.
+2. The contribution is the exact TreeSHAP value in probability points from the deployed ensemble; base risk + all contributions = the predicted probability for every patient.
 3. Values are sorted into positive drivers and protective factors in the UI, with evidence links for the underlying encounters/conditions/medications.
 4. Missing lab values are mean-imputed only inside the model pipeline and flagged as `imputed`; the care-gap layer separately reports missing or overdue labs as a gap instead of pretending they are normal.
 
@@ -280,12 +297,21 @@ with a sufficiently large cohort (the demo bundle is one patient and is intentio
 1. **Roster sidebar** — search by patient or condition, filter by risk tier, see cohort counts. Press `⌘K` or use **Jump to patient** to open the command palette for patients, views, and actions.
 2. **Patient header** — age/sex/location, active chronic-condition pills, predicted risk ring, tier, and the exact snapshot/horizon dates. A lock line makes clear that all facts shown are after the cutoff.
 3. **30-second brief** — the first thing a clinician reads. Click any citation chip to open its source record. Copy brief copies a plain-text version.
-4. **Why this score / What needs attention** — exact log-odds driver bars and protective factors beside deterministic gap cards with actions and evidence.
+4. **Why this score / What needs attention** — exact TreeSHAP probability-point driver bars and protective factors beside deterministic gap cards with actions and evidence.
 5. **Trends over time** — one large evidence-linked chart for the primary trend (SBP/HbA1c/eGFR/LDL, falling back to BMI/glucose/creatinine when missing) plus a quiet `Measurements` list that switches the chart. Reference/goal lines are dashed; every point opens its source observation.
 6. **Active problems & medications** — clickable active lists; **Snapshot utilization** summarizes prior ED, inpatient, encounters, and last-visit recency.
 7. **Encounter timeline** — chronological, newest first, with class badges and filters for All / Unscheduled-acute / Routine. Each row opens the source encounter.
-8. **Cohort view** — tier mix, common gaps, 20-bin predicted-risk histogram with current tier thresholds (12% and 23.5%), high-risk queue; click a row to open that patient.
+8. **Cohort view** — tier mix, common gaps, 20-bin predicted-risk histogram with current tier thresholds (12% and 20.25%), high-risk queue; click a row to open that patient.
 9. **Model & validation** — temporal holdout metrics, calibration table, threshold performance, coefficient card, zero-leakage contract, limitations, and end-to-end architecture.
+10. **Risk simulator** — what-if view of the locked model: 8 sliders with keyboard number entry, 3 presets, load the selected patient as baseline, live probability + tier, `pp vs baseline` delta, and exact TreeSHAP contribution bars. Marked as model response, not a causal treatment effect.
+11. **FHIR intake** — drag-and-drop a FHIR R4 Bundle or score the bundled sample; results show the normalized table counts, snapshot date, predicted risk, drivers, and deterministic care gaps. Scoring runs locally; nothing leaves the machine.
+12. **Outreach tasks** — create a task from the task form or a patient gap card, assign owner/priority/due date, filter by status, update status and assignee inline, and read the newest-first activity trail of task and FHIR-scoring events.
+
+![Risk simulator](docs/screenshots/simulator.png)
+
+![FHIR intake](docs/screenshots/fhir_intake.png)
+
+![Outreach tasks](docs/screenshots/tasks.png)
 
 ![Evidence drawer](docs/screenshots/evidence.png)
 
@@ -335,6 +361,8 @@ The follow-up research pass checked Canva healthcare/startup pitch-deck collecti
 ```text
 .
 ├── app.py                          Flask app + JSON API + static file serving
+├── LICENSE                         MIT
+├── .github/workflows/tests.yml     CI: download Synthea sample, build dataset, run suite
 ├── requirements.txt
 ├── static/
 │   ├── index.html
@@ -344,14 +372,16 @@ The follow-up research pass checked Canva healthcare/startup pitch-deck collecti
 │   ├── data_io.py                  Synthea CSV readers + row bookkeeping
 │   ├── domain.py                   Clinical vocabularies, thresholds, tier cuts
 │   ├── features.py                 Canonical observations, snapshot features, care-gap rules
-│   ├── modeling.py                 L2 logistic pipeline, temporal validation, exact attributions
+│   ├── modeling.py                 Model comparison, temporal/patient-disjoint validation, TreeSHAP
 │   ├── briefs.py                   Deterministic grounded composer + citation validator
 │   ├── llm_brief.py                Optional OpenAI-compatible LLM rewrite + strict fallback
 │   ├── llm_enrich.py               Concurrent, resumable grounded LLM batch enrichment
 │   ├── fhir_ingest.py              FHIR R4 Bundle → Synthea-compatible CSV
+│   ├── live_score.py               What-if simulator + live FHIR bundle scoring
+│   ├── tasks.py                    Outreach task store + append-only audit trail
 │   └── build_dataset.py            End-to-end build CLI
 ├── tests/
-│   └── test_caregap.py             unittest suite (leakage, brief, FHIR)
+│   └── test_caregap.py             unittest suite (leakage, brief, FHIR, scoring, tasks, API)
 ├── examples/
 │   ├── fhir_bundle_sample.json     R4 sample with BP component panel
 │   └── fhir_csv/                   Generated sample output
@@ -380,15 +410,17 @@ The follow-up research pass checked Canva healthcare/startup pitch-deck collecti
 
 ## Assumptions and limitations
 
-- **Synthetic data.** Synthea approximates disease progression and care patterns; coefficients and event rates are not clinical truth. The sample also contains repeated/duplicated-like encounters for a few old patients, which is why count features are log-scaled and strict temporal validation is reported rather than a single optimistic random-split number.
-- **Rolling-origin, not patient-disjoint.** Historical training landmarks and future test snapshots can come from the same patients, but their outcome windows never overlap. Patient-disjoint external validation remains future work. A deployed system would use a real-time cutoff and prospective monitoring.
+- **Synthetic data.** Synthea approximates disease progression and care patterns; model behavior and event rates are not clinical truth. The sample also contains repeated/duplicated-like encounters for a few old patients, which is why count features are log-scaled and strict temporal validation is reported rather than a single optimistic random-split number.
+- **Rolling-origin, not patient-disjoint primary split.** Historical training landmarks and future test snapshots can come from the same patients, but their outcome windows never overlap. We report a patient-disjoint check separately (see above): AUC drops to ~0.66–0.67, so the temporal headline should be read as optimistic for unseen patients. A deployed system would use a real-time cutoff and prospective monitoring.
+- **Utilization-dominant signal.** The strongest features are procedure and encounter intensity rather than lab control; on this synthetic cohort, lab/vital flags add only modest independent signal. The model is best read as a care-intensity risk flag, not a clinical severity score.
+- **Attribution scope.** TreeSHAP contributions are exact additivity for the deployed ensemble (base + contributions = predicted probability), but they describe model behavior, not causation.
 - **Planned-admission rule is transparent, not perfect.** The outcome uses encounter class plus description/reason rules to exclude planned surveillance, rehabilitation, gynecology/surgical, and neoplasm-related admissions; residual coding misclassification is possible.
 - **No causal claims.** Driver bars explain model output, not what happens if a clinician changes therapy.
 - **Missingness is informative.** Lab values are sparse in Synthea; missing labs are mean-imputed only for the risk model and are never treated as normal by the care-gap layer.
 - **Age and sex** are displayed for clinicians and adult eligibility is age ≥18, but neither is retained as a final model feature: under the purged refit they did not keep a positive, stable direction. Age was dropped from the final feature set.
 - **Care-gap rules are deliberately conservative and transparent.** Some flags (e.g. therapy omission) depend on the active medication list and should prompt chart review rather than dictate treatment.
 - **LLM grounding is strict, not a clinical trial.** Bundled briefs are `gpt-4o-mini` rewrites validated one fact at a time for exact numbers, time windows, negation, and source citations. If no key is configured, `build_dataset` creates deterministic briefs and `llm_enrich` can be rerun to restore LLM rewrites.
-- **Alert burden is handled explicitly.** The High-tier cutoff is selected on patient-grouped OOF for PPV ≥40% and sensitivity ≥25%; test flagging is 9.6% with 46.5% PPV. Thresholds and operating points are stored in `metrics.json` and shown in the UI.
+- **Alert burden is handled explicitly.** The High-tier cutoff is selected on patient-grouped OOF for PPV ≥40% and sensitivity ≥25%; test flagging is 9.7% with 44.4% PPV and 30.5% sensitivity. Thresholds and operating points are stored in `metrics.json` and shown in the UI.
 - **Not for clinical use.** This is a hackathon decision-support prototype built on synthetic data, not a validated medical device.
 
 ## Data attribution
