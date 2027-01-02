@@ -324,7 +324,7 @@ The layout was verified in Chromium at 1440×1000 and 390×844 (mobile) with no 
 - [PowerPoint deck](docs/CareGap_Radar_Pitch_Deck.pptx)
 - [PDF export](docs/CareGap_Radar_Pitch_Deck.pdf)
 
-The 9-slide deck covers the clinical problem, product walkthrough, temporal architecture, validation metrics, explainability and LLM boundary, clinician path, data contract/stretch goals, and limitations/next proof.
+The 10-slide deck covers the clinical problem, product walkthrough, temporal architecture, validation metrics (with model comparison and patient-disjoint check), explainability and LLM boundary, clinician path, data contract/stretch goals, live surfaces (simulator, FHIR intake, outreach tasks), and limitations/next proof.
 
 ## Design workflow: unslop + impeccable
 
@@ -388,7 +388,7 @@ The follow-up research pass checked Canva healthcare/startup pitch-deck collecti
 ├── docs/
 │   ├── ABSTRACT.md                 Abstract-phase write-up in the requested five sections
 │   ├── DESIGN_RESEARCH.md          Canva / 21st.dev / React Bits / Mobbin pass notes
-│   ├── CareGap_Radar_Pitch_Deck.pptx  9-slide submission deck
+│   ├── CareGap_Radar_Pitch_Deck.pptx  10-slide submission deck
 │   ├── CareGap_Radar_Pitch_Deck.pdf   Deck PDF export
 │   └── screenshots/
 ├── data/
